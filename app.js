@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.4.0';
+const APPVERSION = '1.5.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -214,7 +214,7 @@ async function pdfBlob(b) { const doc = await KPDF.build(b, ctx()); return doc.o
 function pdfName(b) { return `${ART[b.art]} ${(b.nummer || 'Entwurf').replace(/[\\/:*?"<>|]/g, '-')}.pdf`; }
 async function storePdf(b, blob) {
   if (!FS.ok) return false;
-  try { await writePath([b.datum.slice(0, 4), ARTPL[b.art === 'storno' ? 'rechnung' : b.art], pdfName(b)], blob); return true; }
+  try { await writePath([b.art === 'storno' ? 'Stornorechnungen' : ARTPL[b.art], b.datum.slice(0, 4), pdfName(b)], blob); return true; }
   catch (e) { toast('PDF konnte nicht im Ordner gespeichert werden: ' + e.message, true); return false; }
 }
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
@@ -425,7 +425,7 @@ function viewSettings() {
   const f = (path, lab, val, cls = '') => `<div class="${cls}"><label>${lab}</label><input data-s="${path}" value="${esc(val)}"></div>`;
   return `<h1>Einstellungen</h1>
   <h2>Speicherort (OneDrive)</h2><div class="card">
-    ${FS.supported ? `<p style="margin-top:0">Wählen Sie einen Ordner <b>in Ihrem OneDrive</b>, z. B. <i>OneDrive › KUHTIQ Belege</i>. Dort speichert die App automatisch alle Daten (${DATAFILE}), jeden Tag eine Sicherung im Unterordner „Sicherungen“ und jedes abgeschlossene PDF sortiert nach Jahr.</p>
+    ${FS.supported ? `<p style="margin-top:0">Wählen Sie einen Ordner <b>in Ihrem OneDrive</b>, z. B. <i>OneDrive › KUHTIQ Belege</i>. Dort speichert die App automatisch alle Daten (${DATAFILE}), jeden Tag eine Sicherung im Unterordner „Sicherungen“ und jedes abgeschlossene PDF sortiert nach Belegart und Jahr (z. B. Rechnungen › 2026).</p>
     <p>${FS.ok ? `<span class="dot ok"></span>Verbunden mit <b>${esc(FS.handle.name)}</b>` : FS.handle ? `<span class="dot"></span>Ordner „${esc(FS.handle.name)}“ muss neu freigegeben werden.` : '<span class="dot"></span>Noch kein Ordner gewählt – Daten liegen nur in diesem Browser.'}</p>
     <button class="btn pri" data-act="folder-new">${FS.handle ? 'Anderen Ordner wählen' : 'Ordner wählen'}</button> ${FS.handle && !FS.ok ? '<button class="btn" data-act="folder">Wieder verbinden</button>' : ''}`
     : '<p style="margin:0">Dieser Browser kann nicht direkt in Ordner speichern. Bitte am PC Chrome oder Edge verwenden. Bis dahin: regelmäßig unten „Sicherung exportieren“.</p>'}
