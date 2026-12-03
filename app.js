@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.0.0';
+const APPVERSION = '1.1.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -20,6 +20,37 @@ const ARTPL = { angebot: 'Angebote', auftrag: 'Aufträge', rechnung: 'Rechnungen
 const PREFIX = { angebot: 'AN-', auftrag: 'AB-', rechnung: '', storno: 'ST-' };
 const STATUS = { entwurf: 'Entwurf', offen: 'Offen', angenommen: 'Angenommen', abgelehnt: 'Abgelehnt', abgerechnet: 'Abgerechnet', bezahlt: 'Bezahlt', storniert: 'Storniert' };
 
+const EINHEITEN = ['Stk.', 'pauschal', 'Std.', 'Min.', 'Tag', 'Woche', 'Monat', 'Jahr', 'm', 'lfm', 'm²', 'm³', 'km', 'g', 'kg', 't', 'l', 'Paar', 'Satz', 'Set', 'Paket', 'Karton', 'Palette', 'Rolle', 'Flasche'];
+const unitOptions = cur => (cur && !EINHEITEN.includes(cur) ? [cur, ...EINHEITEN] : EINHEITEN).map(u => `<option ${u === (cur || 'Stk.') ? 'selected' : ''}>${esc(u)}</option>`).join('');
+const ZAHLUNG = {
+  sofort: { label: 'Sofort fällig, ohne Abzug' },
+  t7: { label: '7 Tage netto', tage: 7 },
+  t14: { label: '14 Tage netto', tage: 14 },
+  t30: { label: '30 Tage netto', tage: 30 },
+  sk14: { label: '14 Tage netto, 7 Tage 2 % Skonto', tage: 14, skTage: 7, sk: 2 },
+  sk30: { label: '30 Tage netto, 10 Tage 2 % Skonto', tage: 30, skTage: 10, sk: 2 },
+  vorkasse: { label: 'Vorkasse' },
+  bar: { label: 'Barzahlung bei Übergabe' },
+  bezahlt: { label: 'Bereits bezahlt' },
+  keine: { label: '(keine Angabe)' }
+};
+const zahlungOptions = cur => Object.entries(ZAHLUNG).map(([k, z]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(z.label)}</option>`).join('');
+function zahlungText(b, c) {
+  const z = ZAHLUNG[b.zahlung]; if (!z || b.zahlung === 'keine' || b.art === 'storno') return '';
+  const re = b.art === 'rechnung', P = 'Zahlungsbedingungen: ';
+  if (b.zahlung === 'sofort') return P + 'Sofort fällig, ohne Abzug.';
+  if (b.zahlung === 'vorkasse') return P + 'Vorkasse. Die Lieferung erfolgt nach Zahlungseingang.';
+  if (b.zahlung === 'bar') return P + 'Barzahlung bei Übergabe.';
+  if (b.zahlung === 'bezahlt') return re ? 'Der Rechnungsbetrag wurde bereits dankend erhalten.' : '';
+  let s = P + `Zahlbar innerhalb von ${z.tage} Tagen ohne Abzug` + (re ? `, spätestens bis ${dde(addDays(b.datum, z.tage))}.` : ' nach Rechnungsstellung.');
+  if (z.sk) {
+    if (re) { c = c || calc(b); const sk = r2(c.brutto * z.sk / 100); s += ` Bei Zahlung bis ${dde(addDays(b.datum, z.skTage))} gewähren wir ${z.sk} % Skonto (${eur(sk)}), Zahlbetrag dann ${eur(r2(c.brutto - sk))}.`; }
+    else s += ` Bei Zahlung innerhalb von ${z.skTage} Tagen ${z.sk} % Skonto.`;
+  }
+  return s;
+}
+const zeigeBank = b => b.art === 'rechnung' && !['bar', 'bezahlt'].includes(b.zahlung);
+
 function toast(msg, err) { const t = $('#toast'); t.textContent = msg; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, err ? 6000 : 2600); }
 
 // ---------- Datenmodell ----------
@@ -37,7 +68,7 @@ function defaultData() {
         rabattBezeichnung: 'Sonderrabatt', angebotGueltigTage: 14,
         angebot: '',
         auftrag: 'Vielen Dank für Ihren Auftrag, den wir hiermit bestätigen.\nLieferzeit: 1 bis 3 Tage nach Zahlungseingang',
-        rechnung: 'Lieferzeit: 1 bis 3 Tage nach Zahlungseingang\nZahlungsbedingungen: Sofort fällig, ohne Abzug.\nDer Versand der Ware erfolgt nach Zahlungseingang.',
+        rechnung: 'Lieferzeit: 1 bis 3 Tage nach Zahlungseingang\nDer Versand der Ware erfolgt nach Zahlungseingang.', zahlungStandard: 'sofort',
         steuerhinweis: 'Steuerfreie innergemeinschaftliche Lieferung gem. § 4 Nr. 1b UStG.'
       },
       kundennrNaechste: 1001
@@ -50,7 +81,7 @@ function defaultData() {
     belege: []
   };
 }
-function migrate(d) { const def = defaultData(); d.settings = Object.assign({}, def.settings, d.settings || {}); for (const k of ['firma', 'nummern', 'texte']) d.settings[k] = Object.assign({}, def.settings[k], d.settings[k] || {}); d.kunden ||= []; d.artikel ||= []; d.belege ||= []; return d; }
+function migrate(d) { const def = defaultData(); d.settings = Object.assign({}, def.settings, d.settings || {}); for (const k of ['firma', 'nummern', 'texte']) d.settings[k] = Object.assign({}, def.settings[k], d.settings[k] || {}); d.settings.texte.rechnung = String(d.settings.texte.rechnung || '').replace(/\nZahlungsbedingungen: Sofort fällig, ohne Abzug\./, ''); d.kunden ||= []; d.artikel ||= []; d.belege ||= []; return d; }
 
 const DB = { data: null };
 const S = () => DB.data.settings;
@@ -169,16 +200,16 @@ const shortNr = b => (b.art === 'angebot' || b.art === 'auftrag') && b.vorgang ?
 // ---------- Belege ----------
 function newBeleg(art, src) {
   const t = S().texte, d = today();
-  const b = { id: uid(), art, status: 'entwurf', nummer: null, vorgang: null, datum: d, leistungsdatum: '', gueltigBis: art === 'angebot' ? addDays(d, num(t.angebotGueltigTage) || 14) : '', kundeId: null, adresse: null, positionen: [], gesamtrabatt: 0, einleitung: '', bezug: '', hinweise: t[art] || '', steuerhinweis: t.steuerhinweis, bezugId: null, erstellt: new Date().toISOString() };
+  const b = { id: uid(), art, status: 'entwurf', nummer: null, vorgang: null, datum: d, leistungsdatum: '', gueltigBis: art === 'angebot' ? addDays(d, num(t.angebotGueltigTage) || 14) : '', kundeId: null, adresse: null, positionen: [], gesamtrabatt: 0, einleitung: '', bezug: '', hinweise: t[art] || '', zahlung: art === 'storno' ? 'keine' : (t.zahlungStandard || 'sofort'), steuerhinweis: t.steuerhinweis, bezugId: null, erstellt: new Date().toISOString() };
   if (src) {
-    Object.assign(b, { kundeId: src.kundeId, positionen: structuredClone(src.positionen), gesamtrabatt: src.gesamtrabatt, vorgang: src.vorgang, bezugId: src.id, steuerhinweis: src.steuerhinweis });
+    Object.assign(b, { kundeId: src.kundeId, positionen: structuredClone(src.positionen), gesamtrabatt: src.gesamtrabatt, vorgang: src.vorgang, bezugId: src.id, steuerhinweis: src.steuerhinweis, zahlung: src.zahlung || b.zahlung });
     if (src.art === 'angebot') b.bezug = `Bezug: Angebot ${src.nummer} vom ${dde(src.datum)}`;
     if (src.art === 'auftrag') b.bezug = src.bezug ? src.bezug + `\nAuftragsbestätigung ${src.nummer} vom ${dde(src.datum)}` : `Bezug: Auftragsbestätigung ${src.nummer} vom ${dde(src.datum)}`;
   }
   DB.data.belege.push(b); return b;
 }
 const belegById = id => DB.data.belege.find(b => b.id === id);
-const ctx = () => ({ settings: S(), calc, num, addressLines, shortNr, kunde: b => kundeById(b.kundeId) });
+const ctx = () => ({ settings: S(), calc, num, addressLines, shortNr, kunde: b => kundeById(b.kundeId), zahlungText, zeigeBank });
 
 async function pdfBlob(b) { const doc = await KPDF.build(b, ctx()); return doc.output('blob'); }
 function pdfName(b) { return `${ART[b.art]} ${(b.nummer || 'Entwurf').replace(/[\\/:*?"<>|]/g, '-')}.pdf`; }
@@ -269,7 +300,8 @@ function viewEditor(b) {
     <div class="card grid">
       <div><label>Einleitung (über der Tabelle, optional)</label><textarea data-f="einleitung" ${ro} style="min-height:50px">${esc(b.einleitung)}</textarea></div>
       <div><label>Bezug</label><textarea data-f="bezug" ${ro} style="min-height:44px">${esc(b.bezug)}</textarea></div>
-      <div><label>Hinweise (Lieferzeit, Zahlungsbedingungen …)</label><textarea data-f="hinweise" ${ro}>${esc(b.hinweise)}</textarea></div>
+      <div><label>Zahlungsbedingung</label><select data-f="zahlung" ${lock ? 'disabled' : ''}>${zahlungOptions(b.zahlung || 'keine')}</select>${zahlungText(b, c) ? `<div class="small muted" style="margin-top:4px">${esc(zahlungText(b, c))}</div>` : ''}</div>
+      <div><label>Hinweise (Lieferzeit, Versand …)</label><textarea data-f="hinweise" ${ro}>${esc(b.hinweise)}</textarea></div>
       ${c.groups.some(g => g.rate === 0) ? `<div><label>Grund für 0 % USt. (Pflichtangabe)</label><textarea data-f="steuerhinweis" ${ro} style="min-height:44px">${esc(b.steuerhinweis)}</textarea></div>` : ''}
       ${b.art === 'rechnung' || b.art === 'storno' ? `<div class="small muted">Bankverbindung und Verwendungszweck werden automatisch angefügt.</div>` : ''}
     </div>
@@ -292,7 +324,7 @@ function posRow(p, i, L, lock) {
     <span class="nr">${String(i + 1).padStart(2, '0')}</span>
     <div class="main"><input value="${esc(p.name)}" data-p="name" ${ro} placeholder="Bezeichnung"><textarea class="desc" data-p="beschreibung" ${ro} placeholder="Beschreibung (optional)">${esc(p.beschreibung)}</textarea>${ekInfo ? `<div class="ek">🔒 ${ekInfo}</div>` : ''}</div>
     <div data-lab="Menge"><input class="r" value="${fmt(p.menge, 3)}" data-p="menge" ${ro} inputmode="decimal"></div>
-    <div data-lab="Einheit"><input value="${esc(p.einheit)}" data-p="einheit" ${ro}></div>
+    <div data-lab="Einheit"><select data-p="einheit" ${dis}>${unitOptions(p.einheit)}</select></div>
     <div data-lab="Preis netto"><input class="r" value="${fmt(p.preis, 4)}" data-p="preis" ${ro} inputmode="decimal"></div>
     <div data-lab="Rabatt %"><input class="r" value="${num(p.rabatt) ? fmt(p.rabatt, 2) : ''}" data-p="rabatt" ${ro} inputmode="decimal" placeholder="0"></div>
     <div data-lab="USt."><select data-p="steuer" ${dis}>${[19, 7, 0].map(r => `<option value="${r}" ${num(p.steuer) === r ? 'selected' : ''}>${r} %</option>`).join('')}</select></div>
@@ -370,7 +402,7 @@ function artikelForm(a) {
   const isNew = !a; a = a || { id: uid(), einheit: 'Stk.', steuer: 19, ek: 0, vk: 0, rabatt: 0 };
   const f = (key, lab, cls = '', money) => `<div class="${cls}"><label>${lab}</label><input name="${key}" value="${esc(money ? (num(a[key]) || key === 'vk' ? fmt(a[key], 4) : '') : a[key])}" ${money ? 'inputmode="decimal"' : ''}></div>`;
   modal(`<h2>${isNew ? 'Neuer Artikel' : 'Artikel bearbeiten'}</h2><form class="grid g2" id="af">
-    ${f('nr', 'Artikelnummer')}${f('einheit', 'Einheit (Stk., Std., pauschal …)')}${f('name', 'Bezeichnung', 'span2')}
+    ${f('nr', 'Artikelnummer')}<div><label>Einheit</label><select name="einheit">${unitOptions(a.einheit)}</select></div>${f('name', 'Bezeichnung', 'span2')}
     <div class="span2"><label>Beschreibung (erscheint klein unter der Bezeichnung)</label><textarea name="beschreibung">${esc(a.beschreibung)}</textarea></div>
     ${f('vk', 'Verkaufspreis netto €', '', 1)}${f('ek', 'Einkaufspreis netto € 🔒 nur intern', '', 1)}
     ${f('rabatt', 'Standardrabatt %', '', 1)}<div><label>Umsatzsteuer</label><select name="steuer">${[19, 7, 0].map(r => `<option value="${r}" ${num(a.steuer) === r ? 'selected' : ''}>${r} %</option>`).join('')}</select></div>
@@ -414,6 +446,7 @@ function viewSettings() {
   </div>
   <h2>Standardtexte</h2><div class="card grid g2">
     ${f('texte.rabattBezeichnung', 'Bezeichnung für Rabatte', t.rabattBezeichnung)}${f('texte.angebotGueltigTage', 'Angebote gültig (Tage)', t.angebotGueltigTage)}
+    <div><label>Standard-Zahlungsbedingung für neue Belege</label><select data-s="texte.zahlungStandard">${zahlungOptions(t.zahlungStandard || 'sofort')}</select></div><div></div>
     <div><label>Hinweise Rechnung</label><textarea data-s="texte.rechnung">${esc(t.rechnung)}</textarea></div>
     <div><label>Hinweise Auftragsbestätigung</label><textarea data-s="texte.auftrag">${esc(t.auftrag)}</textarea></div>
     <div><label>Hinweise Angebot</label><textarea data-s="texte.angebot">${esc(t.angebot)}</textarea></div>
@@ -488,7 +521,7 @@ document.addEventListener('change', async e => {
     await save(); if (el.dataset.s.startsWith('nummern')) route(); else toast('Gespeichert'); return;
   }
   if (el.dataset.act === 'import') return importFile(el.files[0]);
-  if (CUR && CUR.status === 'entwurf' && (el.dataset.p === 'steuer' || el.dataset.f === 'datum')) { if (el.dataset.f === 'datum' && CUR.art === 'angebot') CUR.gueltigBis = addDays(el.value, num(S().texte.angebotGueltigTage) || 14); await save(); route(); }
+  if (CUR && CUR.status === 'entwurf' && (el.dataset.p === 'steuer' || el.dataset.f === 'datum' || el.dataset.f === 'zahlung')) { if (el.dataset.f === 'datum' && CUR.art === 'angebot') CUR.gueltigBis = addDays(el.value, num(S().texte.angebotGueltigTage) || 14); await save(); route(); }
   else if (CUR && el.closest?.('.pos,.tot')) { const ae = document.activeElement; await save(); if (!ae || !ae.closest('.pos,.tot')) route(); }
 });
 document.addEventListener('focusout', e => {
@@ -534,7 +567,7 @@ document.addEventListener('click', async e => {
       case 'pdf': { const blob = await pdfBlob(CUR); const ok = await storePdf(CUR, blob); download(blob, pdfName(CUR)); if (ok) toast('PDF im OneDrive-Ordner gespeichert'); return; }
       case 'delete': { if (!confirm('Diesen Entwurf löschen?')) return; DB.data.belege = DB.data.belege.filter(b => b !== CUR); const art = CUR.art; CUR = null; await save(); location.hash = '#/belege/' + art; return; }
       case 'convert': { const to = btn.dataset.to; const nb = newBeleg(to, CUR); if (CUR.art === 'angebot' && CUR.status === 'offen') CUR.status = 'angenommen'; if (CUR.art === 'auftrag' && to === 'rechnung') CUR.status = 'abgerechnet'; await save(); location.hash = '#/beleg/' + nb.id; toast(`${ART[to]} als Entwurf angelegt – bitte prüfen und abschließen.`); return; }
-      case 'copy': { const nb = newBeleg(CUR.art === 'storno' ? 'rechnung' : CUR.art); Object.assign(nb, { kundeId: CUR.kundeId, positionen: structuredClone(CUR.positionen), gesamtrabatt: CUR.gesamtrabatt, hinweise: CUR.hinweise, einleitung: CUR.einleitung }); await save(); location.hash = '#/beleg/' + nb.id; return; }
+      case 'copy': { const nb = newBeleg(CUR.art === 'storno' ? 'rechnung' : CUR.art); Object.assign(nb, { kundeId: CUR.kundeId, positionen: structuredClone(CUR.positionen), gesamtrabatt: CUR.gesamtrabatt, hinweise: CUR.hinweise, zahlung: CUR.zahlung, einleitung: CUR.einleitung }); await save(); location.hash = '#/beleg/' + nb.id; return; }
       case 'status': { CUR.status = btn.dataset.s; await save(); return route(); }
       case 'storno': return storno(CUR);
       case 'export': { download(new Blob([JSON.stringify(DB.data, null, 1)], { type: 'application/json' }), `kuhtiq-sicherung-${today()}.json`); return; }

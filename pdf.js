@@ -148,10 +148,11 @@
     const txt = [];
     if (b.art === 'angebot') txt.push(`Angebotsdatum: ${dde(b.datum)}${b.gueltigBis ? '      Gültig bis: ' + dde(b.gueltigBis) : ''}`);
     if (b.bezug) txt.push(...String(b.bezug).split('\n'));
+    const zt = ctx.zahlungText ? ctx.zahlungText(b, c) : ''; if (zt) txt.push(zt);
     if (c.groups.some(g => g.rate === 0) && b.steuerhinweis) txt.push(...String(b.steuerhinweis).split('\n'));
     if (b.hinweise) txt.push(...String(b.hinweise).split('\n'));
     if (b.art === 'rechnung' || b.art === 'storno') {
-      if (b.art === 'rechnung' && c.brutto > 0) {
+      if (b.art === 'rechnung' && c.brutto > 0 && (!ctx.zeigeBank || ctx.zeigeBank(b))) {
         txt.push('', 'Bankverbindung', `Kontoinhaber: ${F.kontoinhaber}`, F.bank, `IBAN: ${F.iban}`);
         if (F.bic) txt.push(`BIC: ${F.bic}`);
         txt.push(`Verwendungszweck: RE-${nr}`);
