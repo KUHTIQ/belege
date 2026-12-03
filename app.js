@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.10.0';
+const APPVERSION = '1.11.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -121,9 +121,16 @@ async function folderConnect(pickNew) {
   try {
     if (pickNew || !FS.handle) { FS.handle = await window.showDirectoryPicker({ id: 'kuhtiq', mode: 'readwrite', startIn: 'documents' }); await kvSet('dir', FS.handle); }
     FS.ok = (await FS.handle.requestPermission({ mode: 'readwrite' })) === 'granted';
-    if (FS.ok) { await folderSync(); toast('Ordner verbunden: ' + FS.handle.name); }
+    if (FS.ok) { await folderSync(); toast('Ordner verbunden: ' + FS.handle.name); await pdfAlle(true); }
   } catch (e) { if (e.name !== 'AbortError') toast('Ordner konnte nicht verbunden werden: ' + e.message, true); }
   renderStorage(); route();
+}
+async function pdfAlle(leise) {
+  if (!FS.ok) return 0;
+  let n = 0;
+  for (const b of DB.data.belege.filter(x => x.nummer)) { try { await writePath(pdfPfad(b), await pdfBlob(b)); b.pdfAbgelegt = FS.handle.name + ' › ' + pdfPfad(b).join(' › '); n++; } catch (e) { if (!leise) toast('Fehler bei ' + pdfName(b) + ': ' + e.message, true); } }
+  await save(); if (!leise || n) toast(n + ' PDF(s) im Ordner „' + FS.handle.name + '“ abgelegt (sortiert nach Belegart › Jahr).');
+  return n;
 }
 async function folderSync() {
   try {
@@ -222,9 +229,11 @@ const ctx = () => ({ settings: S(), calc, num, addressLines, shortNr, kunde: b =
 
 async function pdfBlob(b) { const doc = await KPDF.build(b, ctx()); return doc.output('blob'); }
 function pdfName(b) { return `${ART[b.art]} ${(b.nummer || 'Entwurf').replace(/[\\/:*?"<>|]/g, '-')}.pdf`; }
+function pdfPfad(b) { return [b.art === 'storno' ? 'Stornorechnungen' : ARTPL[b.art], b.datum.slice(0, 4), pdfName(b)]; }
 async function storePdf(b, blob) {
-  if (!FS.ok) return false;
-  try { await writePath([b.art === 'storno' ? 'Stornorechnungen' : ARTPL[b.art], b.datum.slice(0, 4), pdfName(b)], blob); return true; }
+  if (!FS.ok && FS.handle) { try { FS.ok = (await FS.handle.requestPermission({ mode: 'readwrite' })) === 'granted'; } catch { FS.ok = false; } if (FS.ok) { try { await folderSync(); } catch { } renderStorage(); } }
+  if (!FS.ok) { toast('Achtung: Kein OneDrive-Ordner verbunden – das PDF wird nur heruntergeladen (Ordner „Downloads“). Bitte oben „Ordner verbinden“ klicken.', true); return false; }
+  try { await writePath(pdfPfad(b), blob); b.pdfAbgelegt = FS.handle.name + ' › ' + pdfPfad(b).join(' › '); await kvSet('data', DB.data); return true; }
   catch (e) { toast('PDF konnte nicht im Ordner gespeichert werden: ' + e.message, true); return false; }
 }
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
@@ -244,6 +253,7 @@ function route() {
   else if (view === 'einstellungen') app.innerHTML = viewSettings();
   else if (view === 'zahlungen') app.innerHTML = viewZahlungen();
   else if (view === 'uebersicht') app.innerHTML = viewUebersicht();
+  if (FS.supported && !FS.ok) app.insertAdjacentHTML('afterbegin', `<div class="banner" style="background:#f6dedb;border-color:#e3b3ad"><b>Achtung:</b> Daten und PDFs werden gerade <b>nicht</b> im OneDrive-Ordner gespeichert${FS.handle ? ` (Ordner „${esc(FS.handle.name)}“ ist nicht freigegeben)` : ''}.<button class="btn pri sm" data-act="${FS.handle ? 'folder' : 'folder-new'}">${FS.handle ? 'Ordner verbinden' : 'OneDrive-Ordner wählen'}</button></div>`);
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', route);
@@ -439,7 +449,8 @@ function viewSettings() {
   <h2>Speicherort (OneDrive)</h2><div class="card">
     ${FS.supported ? `<p style="margin-top:0">Wählen Sie einen Ordner <b>in Ihrem OneDrive</b>, z. B. <i>OneDrive › KUHTIQ Belege</i>. Dort speichert die App automatisch alle Daten (${DATAFILE}), jeden Tag eine Sicherung im Unterordner „Sicherungen“ und jedes abgeschlossene PDF sortiert nach Belegart und Jahr (z. B. Rechnungen › 2026).</p>
     <p>${FS.ok ? `<span class="dot ok"></span>Verbunden mit <b>${esc(FS.handle.name)}</b>` : FS.handle ? `<span class="dot"></span>Ordner „${esc(FS.handle.name)}“ muss neu freigegeben werden.` : '<span class="dot"></span>Noch kein Ordner gewählt – Daten liegen nur in diesem Browser.'}</p>
-    <button class="btn pri" data-act="folder-new">${FS.handle ? 'Anderen Ordner wählen' : 'Ordner wählen'}</button> ${FS.handle && !FS.ok ? '<button class="btn" data-act="folder">Wieder verbinden</button>' : ''}`
+    <button class="btn pri" data-act="folder-new">${FS.handle ? 'Anderen Ordner wählen' : 'Ordner wählen'}</button> ${FS.handle && !FS.ok ? '<button class="btn" data-act="folder">Wieder verbinden</button>' : ''} ${FS.ok ? '<button class="btn" data-act="pdf-alle">Alle PDFs jetzt im Ordner ablegen</button>' : ''}
+    <p class="small muted">Tipp: Wenn Chrome/Edge beim Verbinden fragt, „<b>Bei jedem Besuch zulassen</b>“ wählen – dann bleibt der Ordner auch nach einem Neustart verbunden.</p>`
     : '<p style="margin:0">Dieser Browser kann nicht direkt in Ordner speichern. Bitte am PC Chrome oder Edge verwenden. Bis dahin: regelmäßig unten „Sicherung exportieren“.</p>'}
   </div>
   <h2>Firma &amp; Briefpapier</h2><div class="card grid g3">
@@ -633,6 +644,7 @@ function mailForm(b) {
         if (r.status === 401) GTOKEN = null;
         if (!r.ok) throw new Error(`Gmail meldet Fehler ${r.status}: ${(await r.json().catch(() => ({}))).error?.message || ''}`);
         (b.versand ||= []).push({ datum: new Date().toISOString(), an: fd.an.trim(), betreff: fd.betreff });
+        if (FS.ok) { try { await writePath(pdfPfad(b), new Blob([pdf], { type: 'application/pdf' })); b.pdfAbgelegt = FS.handle.name + ' › ' + pdfPfad(b).join(' › '); } catch { } }
         if (k && !k.email) k.email = fd.an.trim();
         await save(); closeModal(); route(); toast(`${ART[b.art]} ${b.nummer} wurde an ${fd.an.trim()} gesendet.`);
       } catch (e) { toast('Senden fehlgeschlagen: ' + e.message, true); }
@@ -799,6 +811,7 @@ document.addEventListener('click', async e => {
     switch (act) {
       case 'folder': return folderConnect(false);
       case 'folder-new': return folderConnect(true);
+      case 'pdf-alle': return pdfAlle(false);
       case 'new': { const b = newBeleg(btn.dataset.art); await save(); location.hash = '#/beleg/' + b.id; setTimeout(() => $('#kq')?.focus(), 50); return; }
       case 'kunde-new': return kundeForm(null);
       case 'artikel-new': return artikelForm(null);
@@ -849,7 +862,7 @@ async function finalize(b) {
   const blob = await pdfBlob(b);
   const ok = await storePdf(b, blob);
   if (!ok) download(blob, pdfName(b));
-  route(); toast(`${ART[b.art]} ${b.nummer} abgeschlossen${ok ? ' und als PDF im Ordner abgelegt' : ' – PDF wurde heruntergeladen'}.`);
+  route(); toast(`${ART[b.art]} ${b.nummer} abgeschlossen${ok ? ' – PDF liegt in ' + b.pdfAbgelegt : ' – PDF wurde nur heruntergeladen'}.`);
   preview(b);
 }
 async function storno(b) {
