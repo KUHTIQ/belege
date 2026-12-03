@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.6.0';
+const APPVERSION = '1.7.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -586,9 +586,19 @@ function mailForm(b) {
   <div class="span2"><label>Betreff</label><input name="betreff" value="${esc(platzhalter(v.betreff, b))}"></div>
   <div class="span2"><label>Text</label><textarea name="text" style="min-height:220px">${esc(platzhalter(v.text, b) + '\n\nMit freundlichen Grüßen\n' + S().firma.gf + '\n\n' + (S().mail.signatur || ''))}</textarea></div>
   <div class="span2 small muted">📎 ${esc(pdfName(b))} wird angehängt. Versand über Ihr Gmail-Konto${S().mail.absender ? ' (' + esc(S().mail.absender) + ')' : ''}, die Mail erscheint danach in Gmail unter „Gesendet“.</div></form>
-  <div class="actions"><button class="btn" data-m="close">Abbrechen</button><button class="btn pri" data-m="ok">Jetzt senden</button></div>`,
-    async () => {
+  <div class="actions"><button class="btn" data-m="close">Abbrechen</button><button class="btn ${S().mail.clientId || GMAIL_CLIENT_ID ? '' : 'pri'}" data-m="gmail">In Gmail öffnen</button>${S().mail.clientId || GMAIL_CLIENT_ID ? '<button class="btn pri" data-m="ok">Jetzt senden</button>' : ''}</div>`,
+    async act => {
       const fd = Object.fromEntries(new FormData($('#mf')));
+      if (act === 'gmail') {
+        const q = new URLSearchParams({ view: 'cm', fs: '1', to: fd.an.trim(), su: fd.betreff, body: fd.text });
+        if (fd.cc.trim()) q.set('cc', fd.cc.trim());
+        if (S().mail.absender) q.set('authuser', S().mail.absender);
+        const w = window.open('https://mail.google.com/mail/?' + q.toString(), '_blank');
+        download(await pdfBlob(b), pdfName(b));
+        (b.versand ||= []).push({ datum: new Date().toISOString(), an: fd.an.trim() + ' (über Gmail geöffnet)', betreff: fd.betreff });
+        if (k && !k.email && fd.an.trim()) k.email = fd.an.trim();
+        await save(); route(); toast(w ? 'Gmail ist geöffnet. Bitte das heruntergeladene PDF in die Mail ziehen und senden.' : 'Bitte Pop-ups für diese App erlauben, damit Gmail sich öffnen kann.', !w); return true;
+      }
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(fd.an.trim())) return toast('Bitte eine gültige E-Mail-Adresse eingeben.', true);
       let token;
       try { await gisLaden(); token = await tokenHolen(); } catch (e) { return toast(e.message, true); }
