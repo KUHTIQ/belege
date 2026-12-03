@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.2.0';
+const APPVERSION = '1.3.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -18,7 +18,7 @@ const norm = s => String(s ?? '').toLowerCase();
 const ART = { angebot: 'Angebot', auftrag: 'Auftrag', rechnung: 'Rechnung', storno: 'Stornorechnung' };
 const ARTPL = { angebot: 'Angebote', auftrag: 'Aufträge', rechnung: 'Rechnungen' };
 const PREFIX = { angebot: 'AN-', auftrag: 'AB-', rechnung: '', storno: 'ST-' };
-const STATUS = { entwurf: 'Entwurf', offen: 'Offen', angenommen: 'Angenommen', abgelehnt: 'Abgelehnt', abgerechnet: 'Abgerechnet', bezahlt: 'Bezahlt', storniert: 'Storniert' };
+const STATUS = { entwurf: 'Entwurf', offen: 'Offen', angenommen: 'Angenommen', abgelehnt: 'Abgelehnt', abgerechnet: 'Abgerechnet', bezahlt: 'Bezahlt', storniert: 'Storniert', teilbezahlt: 'Teilbezahlt', ueberfaellig: 'Überfällig' };
 
 const EINHEITEN = ['Stk.', 'pauschal', 'Std.', 'm', 'lfm', 'm²', 'm³', 'km', 'Paar', 'Satz', 'Set', 'Paket', 'Karton', 'Palette', 'Rolle', 'Flasche'];
 const unitOptions = cur => (cur && !EINHEITEN.includes(cur) ? [cur, ...EINHEITEN] : EINHEITEN).map(u => `<option ${u === (cur || 'Stk.') ? 'selected' : ''}>${esc(u)}</option>`).join('');
@@ -29,6 +29,7 @@ const ZAHLUNG = {
   t30: { label: '30 Tage netto', tage: 30 },
   sk14: { label: '14 Tage netto, 7 Tage 2 % Skonto', tage: 14, skTage: 7, sk: 2 },
   sk30: { label: '30 Tage netto, 10 Tage 2 % Skonto', tage: 30, skTage: 10, sk: 2 },
+  anz50: { label: '50 % Vorkasse, 50 % nach Lieferung', anz: 50 },
   vorkasse: { label: 'Vorkasse' },
   bar: { label: 'Barzahlung bei Übergabe' },
   bezahlt: { label: 'Bereits bezahlt' },
@@ -40,6 +41,7 @@ function zahlungText(b, c) {
   const re = b.art === 'rechnung', P = 'Zahlungsbedingungen: ';
   if (b.zahlung === 'sofort') return P + 'Sofort fällig, ohne Abzug.';
   if (b.zahlung === 'vorkasse') return P + 'Vorkasse. Die Lieferung erfolgt nach Zahlungseingang.';
+  if (z.anz) { c = c || calc(b); const a = r2(c.brutto * z.anz / 100); return P + `${z.anz} % Vorkasse (${eur(a)}) sofort fällig, Restzahlung ${100 - z.anz} % (${eur(r2(c.brutto - a))}) nach Lieferung.`; }
   if (b.zahlung === 'bar') return P + 'Barzahlung bei Übergabe.';
   if (b.zahlung === 'bezahlt') return re ? 'Der Rechnungsbetrag wurde bereits dankend erhalten.' : '';
   let s = P + `Zahlbar innerhalb von ${z.tage} Tagen ohne Abzug` + (re ? `, spätestens bis ${dde(addDays(b.datum, z.tage))}.` : ' nach Rechnungsstellung.');
@@ -219,7 +221,7 @@ function download(blob, name) { const a = document.createElement('a'); a.href = 
 // ---------- Router ----------
 let CUR = null; // aktueller Beleg im Editor
 function route() {
-  const h = location.hash.replace(/^#\/?/, '') || 'belege/rechnung';
+  const h = location.hash.replace(/^#\/?/, '') || 'uebersicht';
   const [view, arg] = h.split('/');
   document.querySelectorAll('.side a').forEach(a => a.classList.toggle('on', a.dataset.nav === (view === 'belege' ? arg : view === 'beleg' ? (belegById(arg)?.art === 'storno' ? 'rechnung' : belegById(arg)?.art) : view)));
   const app = $('#app');
@@ -229,6 +231,8 @@ function route() {
   else if (view === 'kunden') app.innerHTML = viewKunden();
   else if (view === 'artikel') app.innerHTML = viewArtikel();
   else if (view === 'einstellungen') app.innerHTML = viewSettings();
+  else if (view === 'zahlungen') app.innerHTML = viewZahlungen();
+  else if (view === 'uebersicht') app.innerHTML = viewUebersicht();
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', route);
@@ -240,7 +244,7 @@ function viewList(art) {
   const q = norm(LISTQ);
   const rows = all.filter(b => !q || norm([b.nummer, kundeName(kundeById(b.kundeId)), (b.adresse || []).join(' ')].join(' ')).includes(q))
     .sort((a, b) => (b.datum + b.erstellt).localeCompare(a.datum + a.erstellt));
-  const offen = art === 'rechnung' ? all.filter(b => b.art === 'rechnung' && b.status === 'offen').reduce((s, b) => s + calc(b).brutto, 0) : 0;
+  const offen = art === 'rechnung' ? all.reduce((s, b) => s + offenBetrag(b), 0) : 0;
   return `<h1>${ARTPL[art]}</h1>
   <div class="bar"><input class="search" placeholder="Suchen nach Nummer oder Kunde…" value="${esc(LISTQ)}" data-f="listq">
   <span class="grow"></span>${art === 'rechnung' && offen ? `<span class="muted">Offen: <b>${eur(offen)}</b></span>` : ''}
@@ -248,7 +252,7 @@ function viewList(art) {
   ${rows.length ? `<table class="list"><thead><tr><th>Nummer</th><th>Kunde</th><th class="hide-m">Datum</th><th class="r">Brutto</th><th>Status</th></tr></thead><tbody>
   ${rows.map(b => `<tr data-open="${b.id}"><td class="mono">${b.nummer ? esc(b.nummer) : '<span class="muted">Entwurf</span>'}${b.art === 'storno' ? ' <span class="small muted">Storno</span>' : ''}</td>
     <td>${esc(kundeName(kundeById(b.kundeId)) || (b.adresse || [])[0] || '—')}</td><td class="hide-m">${dde(b.datum)}</td>
-    <td class="r mono">${eur(calc(b).brutto)}</td><td><span class="chip ${b.status}">${STATUS[b.status]}</span></td></tr>`).join('')}
+    <td class="r mono">${eur(calc(b).brutto)}</td><td>${chipFor(b)}</td></tr>`).join('')}
   </tbody></table>` : `<div class="empty">${q ? 'Nichts gefunden.' : `Noch keine ${ARTPL[art]}. Mit „+ Neu…“ legen Sie die erste an.`}</div>`}`;
 }
 
@@ -265,14 +269,13 @@ function viewEditor(b) {
     const acts = [];
     if (b.art === 'angebot') { acts.push(`<button class="btn" data-act="convert" data-to="auftrag">In Auftrag umwandeln</button>`, `<button class="btn gold" data-act="convert" data-to="rechnung">In Rechnung umwandeln</button>`); if (b.status === 'offen') acts.push(`<button class="btn" data-act="status" data-s="abgelehnt">Abgelehnt</button>`); }
     if (b.art === 'auftrag') acts.push(`<button class="btn gold" data-act="convert" data-to="rechnung">In Rechnung umwandeln</button>`);
-    if (b.art === 'rechnung' && b.status === 'offen') acts.push(`<button class="btn gold" data-act="status" data-s="bezahlt">Als bezahlt markieren</button>`);
-    if (b.art === 'rechnung' && b.status === 'bezahlt') acts.push(`<button class="btn" data-act="status" data-s="offen">Wieder offen</button>`);
+    if (b.art === 'rechnung' && b.status === 'offen') acts.push(`<button class="btn gold" data-act="zahlung" data-id="${b.id}">Zahlung erfassen</button>`);
     if (b.art === 'rechnung' && b.status !== 'storniert') acts.push(`<button class="btn danger" data-act="storno">Stornieren</button>`);
     banner = `<div class="banner lock"><span>🔒 <b>${ART[b.art]} ${esc(b.nummer)}</b> ist abgeschlossen und kann nicht mehr geändert werden.</span><span class="grow"></span>${acts.join('')}</div>`;
   }
   const links = [src && `aus ${ART[src.art]} <a href="#/beleg/${src.id}">${esc(src.nummer || 'Entwurf')}</a>`, ...kinder.map(x => `→ ${ART[x.art]} <a href="#/beleg/${x.id}">${esc(x.nummer || 'Entwurf')}</a>`)].filter(Boolean);
   return `<div class="bar"><a class="btn sm" href="#/belege/${b.art === 'storno' ? 'rechnung' : b.art}">← ${ARTPL[b.art === 'storno' ? 'rechnung' : b.art]}</a><span class="grow"></span>${links.length ? `<span class="small muted">${links.join(' · ')}</span>` : ''}</div>
-  <h1>${ART[b.art]} ${b.nummer ? esc(b.nummer) : `<span class="muted" style="font-weight:400">Entwurf – wird ${esc(previewNumber(b.art))}</span>`} <span class="chip ${b.status}">${STATUS[b.status]}</span></h1>
+  <h1>${ART[b.art]} ${b.nummer ? esc(b.nummer) : `<span class="muted" style="font-weight:400">Entwurf – wird ${esc(previewNumber(b.art))}</span>`} ${chipFor(b)}</h1>
   ${banner}
   <div class="ed"><div>
     <div class="card grid g2">
@@ -305,6 +308,7 @@ function viewEditor(b) {
   <div class="ed-side">
     <div class="card tot" id="totals">${totalsHtml(b, c, lock)}</div>
     <div class="intern" id="intern">${internHtml(c)}</div>
+    ${zahlungenHtml(b)}
     <div class="card grid">
       <button class="btn" data-act="preview">PDF-Vorschau</button>
       ${lock ? `<button class="btn pri" data-act="pdf">PDF herunterladen${FS.ok ? ' / im Ordner speichern' : ''}</button><button class="btn" data-act="copy">Als neuen Entwurf kopieren</button>`
@@ -453,6 +457,106 @@ function viewSettings() {
   <p class="small muted">KUHTIQ Belege ${APPVERSION} · Daten zuletzt gespeichert: ${DB.data.savedAt ? new Date(DB.data.savedAt).toLocaleString('de-DE') : '–'}</p>`;
 }
 
+// ---------- Zahlungen ----------
+const ZAHLARTEN = ['Überweisung', 'Bar', 'PayPal', 'Karte', 'Lastschrift', 'Sonstiges'];
+const bezahltSumme = b => (b.zahlungen || []).reduce((s, z) => r2(s + num(z.betrag)), 0);
+const istRechnung = b => b.art === 'rechnung' && b.status !== 'entwurf';
+function offenBetrag(b) {
+  if (!istRechnung(b) || b.status === 'storniert') return 0;
+  if (b.status === 'bezahlt' && !(b.zahlungen || []).length) return 0;
+  return r2(calc(b).brutto - bezahltSumme(b));
+}
+const bezahltAnz = b => b.status === 'bezahlt' && !(b.zahlungen || []).length ? calc(b).brutto : bezahltSumme(b);
+function faellig(b) { const z = ZAHLUNG[b.zahlung]; return addDays(b.datum, z && z.tage ? z.tage : 0); }
+function zahlStatus(b) {
+  if (b.status === 'storniert') return 'storniert';
+  if (offenBetrag(b) <= 0.005) return 'bezahlt';
+  if (bezahltSumme(b) > 0) return 'teilbezahlt';
+  return faellig(b) < today() ? 'ueberfaellig' : 'offen';
+}
+const chipFor = b => { const s = b.art === 'rechnung' && b.status !== 'entwurf' ? zahlStatus(b) : b.status; return `<span class="chip ${s}">${STATUS[s]}</span>`; };
+const kundeVon = b => kundeName(kundeById(b.kundeId)) || (b.adresse || [])[0] || '';
+function zahlungForm(b) {
+  const o = offenBetrag(b);
+  modal(`<h2>Zahlung erfassen: ${esc(b.nummer)}</h2><p class="muted" style="margin-top:0">${esc(kundeVon(b))} · Rechnungsbetrag ${eur(calc(b).brutto)} · offen ${eur(o)}</p>
+  <form class="grid g2" id="zf"><div><label>Datum</label><input type="date" name="datum" value="${today()}"></div>
+  <div><label>Betrag €</label><input name="betrag" inputmode="decimal" value="${fmt(o)}"></div>
+  <div><label>Zahlungsart</label><select name="art">${ZAHLARTEN.map(a => `<option>${a}</option>`).join('')}</select></div>
+  <div><label>Notiz (optional)</label><input name="notiz"></div></form>
+  <div class="actions"><button class="btn" data-m="close">Abbrechen</button><button class="btn pri" data-m="ok">Zahlung speichern</button></div>`,
+    async () => {
+      const fd = Object.fromEntries(new FormData($('#zf'))), betrag = num(fd.betrag);
+      if (!betrag) return toast('Bitte einen Betrag eingeben.', true);
+      (b.zahlungen ||= []).push({ id: uid(), datum: fd.datum || today(), betrag, art: fd.art, notiz: fd.notiz });
+      b.status = offenBetrag(b) <= 0.005 ? 'bezahlt' : 'offen';
+      await save(); route(); toast(`Zahlung über ${eur(betrag)} erfasst.`); return true;
+    });
+}
+function zahlungenHtml(b) {
+  if (!istRechnung(b)) return '';
+  const z = b.zahlungen || [], o = offenBetrag(b);
+  return `<div class="card"><b>Zahlungen</b>${z.length ? z.map(x => `<div class="zrow"><span>${dde(x.datum)} · ${esc(x.art || '')}${x.notiz ? ' · ' + esc(x.notiz) : ''}</span><span class="mono">${eur(x.betrag)} <button class="btn sm" data-act="zdel" data-z="${x.id}" title="Zahlung löschen">✕</button></span></div>`).join('') : `<div class="small muted" style="margin:6px 0">${b.status === 'bezahlt' ? 'Als bezahlt markiert.' : 'Noch keine Zahlung erfasst.'}</div>`}
+  <div class="zrow" style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px"><span>Offen</span><b class="mono">${eur(o)}</b></div>
+  <div class="small muted">Fällig am ${dde(faellig(b))}</div>
+  ${b.status !== 'storniert' && o > 0.005 ? `<button class="btn gold" style="width:100%;margin-top:8px" data-act="zahlung" data-id="${b.id}">Zahlung erfassen</button>` : ''}</div>`;
+}
+let ZF = 'offen';
+function viewZahlungen() {
+  const all = DB.data.belege.filter(istRechnung);
+  const rows = all.filter(b => ZF === 'alle' || (ZF === 'offen' ? ['offen', 'teilbezahlt', 'ueberfaellig'].includes(zahlStatus(b)) : zahlStatus(b) === 'bezahlt'))
+    .sort((a, b) => faellig(a).localeCompare(faellig(b)));
+  const offen = all.reduce((s, b) => s + offenBetrag(b), 0);
+  const ueber = all.filter(b => zahlStatus(b) === 'ueberfaellig').reduce((s, b) => s + offenBetrag(b), 0);
+  const y = today().slice(0, 4);
+  const eing = all.flatMap(b => b.zahlungen || []).filter(z => z.datum.startsWith(y)).reduce((s, z) => s + num(z.betrag), 0);
+  const tab = (k, l) => `<a href="#/zahlungen" class="${ZF === k ? 'on' : ''}" data-act="zf" data-k="${k}">${l}</a>`;
+  return `<h1>Zahlungen</h1>
+  <div class="kpis"><div class="kpi"><span>Offen gesamt</span><b>${eur(offen)}</b></div><div class="kpi warn"><span>davon überfällig</span><b>${eur(ueber)}</b></div><div class="kpi"><span>Zahlungseingang ${y}</span><b>${eur(eing)}</b></div></div>
+  <div class="bar"><div class="tabs">${tab('offen', 'Offen')}${tab('bezahlt', 'Bezahlt')}${tab('alle', 'Alle')}</div><span class="grow"></span><button class="btn" data-act="csv">Als Tabelle exportieren (Excel)</button></div>
+  ${rows.length ? `<table class="list"><thead><tr><th>Rechnung</th><th>Kunde</th><th class="hide-m">Datum</th><th class="hide-m">Fällig</th><th class="r">Betrag</th><th class="r hide-m">Bezahlt</th><th class="r">Offen</th><th>Status</th><th></th></tr></thead><tbody>
+  ${rows.map(b => `<tr data-open="${b.id}"><td class="mono">${esc(b.nummer)}</td><td>${esc(kundeVon(b))}</td><td class="hide-m">${dde(b.datum)}</td><td class="hide-m">${dde(faellig(b))}</td><td class="r mono">${eur(calc(b).brutto)}</td><td class="r mono hide-m">${eur(bezahltAnz(b))}</td><td class="r mono">${eur(offenBetrag(b))}</td><td>${chipFor(b)}</td><td>${offenBetrag(b) > 0.005 ? `<button class="btn sm gold" data-act="zahlung" data-id="${b.id}">Zahlung</button>` : ''}</td></tr>`).join('')}
+  </tbody></table>` : '<div class="empty">Keine Rechnungen in dieser Ansicht.</div>'}`;
+}
+function exportCsv() {
+  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const head = ['Rechnung', 'Datum', 'Fällig', 'Kunde', 'Netto', 'USt', 'Brutto', 'Bezahlt', 'Offen', 'Status', 'Bezug'];
+  const lines = DB.data.belege.filter(b => (b.art === 'rechnung' || b.art === 'storno') && b.status !== 'entwurf').sort((a, b) => a.nummer.localeCompare(b.nummer)).map(b => {
+    const c = calc(b), re = b.art === 'rechnung';
+    return [q(b.nummer), dde(b.datum), re ? dde(faellig(b)) : '', q(kundeVon(b)), fmt(c.netto), fmt(c.steuer), fmt(c.brutto), fmt(re ? bezahltAnz(b) : 0), fmt(offenBetrag(b)), q(re ? STATUS[zahlStatus(b)] : 'Storno'), q(b.bezug)].join(';');
+  });
+  download(new Blob(['﻿' + [head.join(';'), ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' }), `KUHTIQ Rechnungen ${today()}.csv`);
+}
+
+// ---------- Übersicht ----------
+let UJ = null;
+const MON = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
+function viewUebersicht() {
+  const fertig = DB.data.belege.filter(b => b.status !== 'entwurf');
+  const jahre = [...new Set([today().slice(0, 4), ...fertig.map(b => b.datum.slice(0, 4))])].sort().reverse();
+  const y = UJ && jahre.includes(UJ) ? UJ : jahre[0];
+  const re = fertig.filter(b => (b.art === 'rechnung' || b.art === 'storno') && b.datum.startsWith(y));
+  const umsatz = Array(12).fill(0), eingang = Array(12).fill(0);
+  re.forEach(b => { umsatz[+b.datum.slice(5, 7) - 1] += calc(b).netto; });
+  fertig.filter(istRechnung).forEach(b => (b.zahlungen || []).forEach(z => { if (z.datum.startsWith(y)) eingang[+z.datum.slice(5, 7) - 1] += num(z.betrag); }));
+  const sum = a => a.reduce((s, v) => s + v, 0);
+  const offen = fertig.filter(istRechnung).reduce((s, b) => s + offenBetrag(b), 0);
+  const ang = fertig.filter(b => b.art === 'angebot' && b.datum.startsWith(y)), angOk = ang.filter(b => b.status === 'angenommen').length;
+  const kd = {}; re.forEach(b => { const k = kundeVon(b) || '–'; kd[k] = (kd[k] || 0) + calc(b).netto; });
+  const top = Object.entries(kd).filter(t => t[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 5), topMax = Math.max(1, ...top.map(t => t[1]));
+  return `<div class="bar"><h1 style="margin:0">Übersicht</h1><span class="grow"></span><select data-act="uj" style="width:auto">${jahre.map(j => `<option ${j === y ? 'selected' : ''}>${j}</option>`).join('')}</select></div>
+  <div class="kpis"><div class="kpi"><span>Umsatz netto ${y}</span><b>${eur(sum(umsatz))}</b></div><div class="kpi"><span>Umsatz brutto ${y}</span><b>${eur(re.reduce((s, b) => s + calc(b).brutto, 0))}</b></div><div class="kpi"><span>Zahlungseingang ${y}</span><b>${eur(sum(eingang))}</b></div><div class="kpi warn"><span>Offene Posten</span><b>${eur(offen)}</b></div><div class="kpi"><span>Rechnungen ${y}</span><b>${re.filter(b => b.art === 'rechnung').length}</b></div><div class="kpi"><span>Angebote angenommen</span><b>${angOk} von ${ang.length}</b></div></div>
+  <div class="card"><b>Umsatz netto und Zahlungseingang je Monat</b><div class="legend"><span class="lg a"></span>Umsatz netto <span class="lg b"></span>Zahlungseingang</div>${barChart(umsatz, eingang)}</div>
+  <h2>Top-Kunden ${y} (netto)</h2><div class="card">${top.length ? top.map(([k, v]) => `<div class="hbar"><span>${esc(k)}</span><div><i style="width:${Math.max(2, v / topMax * 100)}%"></i></div><b class="mono">${eur(v)}</b></div>`).join('') : '<div class="muted">Noch keine Rechnungen in diesem Jahr.</div>'}</div>`;
+}
+function niceStep(x) { if (x <= 0) return 250; const p = 10 ** Math.floor(Math.log10(x)), f = x / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; }
+function barChart(a, b) {
+  const W = 720, H = 240, L = 62, B = 24, T = 10, max = Math.max(...a, ...b, 0), step = niceStep(max / 4), top = Math.max(step * 4, step * Math.ceil(max / step));
+  const sy = v => T + (H - T - B) * (1 - Math.max(0, v) / top), cw = (W - L) / 12, bw = cw * 0.32;
+  let g = ''; for (let v = 0; v <= top + 0.001; v += step) g += `<line x1="${L}" x2="${W}" y1="${sy(v)}" y2="${sy(v)}" class="gl"/><text x="${L - 6}" y="${sy(v) + 4}" text-anchor="end" class="ax">${v >= 1000 ? fmt(v / 1000, 1).replace(/,0$/, '') + ' Tsd.' : fmt(v, 0)}</text>`;
+  const bars = MON.map((m, i) => { const x = L + i * cw + cw / 2; return `<rect x="${x - bw - 1}" y="${sy(a[i])}" width="${bw}" height="${sy(0) - sy(a[i])}" class="ba"><title>${m}: Umsatz netto ${eur(a[i])}</title></rect><rect x="${x + 1}" y="${sy(b[i])}" width="${bw}" height="${sy(0) - sy(b[i])}" class="bb"><title>${m}: Zahlungseingang ${eur(b[i])}</title></rect><text x="${x}" y="${H - 6}" text-anchor="middle" class="ax">${m}</text>`; }).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Umsatz und Zahlungseingang je Monat">${g}${bars}</svg>`;
+}
+
 // ---------- Modal ----------
 let MODALCB = null;
 function modal(html, cb, wide) { const m = $('#modal'); m.innerHTML = `<div class="box ${wide ? 'wide' : ''}">${html}</div>`; m.hidden = false; MODALCB = cb; m.querySelector('input,select,textarea')?.focus(); }
@@ -514,6 +618,7 @@ document.addEventListener('change', async e => {
     await save(); if (el.dataset.s.startsWith('nummern')) route(); else toast('Gespeichert'); return;
   }
   if (el.dataset.act === 'import') return importFile(el.files[0]);
+  if (el.dataset.act === 'uj') { UJ = el.value; return route(); }
   if (CUR && CUR.status === 'entwurf' && (el.dataset.p === 'steuer' || el.dataset.f === 'datum' || el.dataset.f === 'zahlung')) { if (el.dataset.f === 'datum' && CUR.art === 'angebot') CUR.gueltigBis = addDays(el.value, num(S().texte.angebotGueltigTage) || 14); await save(); route(); }
   else if (CUR && el.closest?.('.pos,.tot')) { const ae = document.activeElement; await save(); if (!ae || !ae.closest('.pos,.tot')) route(); }
 });
@@ -539,7 +644,7 @@ document.addEventListener('mousedown', e => { const it = e.target.closest('.drop
 let saveT; function debounceSave() { clearTimeout(saveT); saveT = setTimeout(save, 600); }
 
 document.addEventListener('click', async e => {
-  const tr = e.target.closest('tr[data-open],tr[data-kunde],tr[data-artikel]');
+  const tr = !e.target.closest('[data-act]') && e.target.closest('tr[data-open],tr[data-kunde],tr[data-artikel]');
   if (tr) { if (tr.dataset.open) location.hash = '#/beleg/' + tr.dataset.open; else if (tr.dataset.kunde) kundeForm(kundeById(tr.dataset.kunde)); else artikelForm(DB.data.artikel.find(a => a.id === tr.dataset.artikel)); return; }
   const btn = e.target.closest('[data-act]'); if (!btn || btn.tagName === 'INPUT') return;
   const act = btn.dataset.act;
@@ -563,6 +668,10 @@ document.addEventListener('click', async e => {
       case 'copy': { const nb = newBeleg(CUR.art === 'storno' ? 'rechnung' : CUR.art); Object.assign(nb, { kundeId: CUR.kundeId, positionen: structuredClone(CUR.positionen), gesamtrabatt: CUR.gesamtrabatt, hinweise: CUR.hinweise, zahlung: CUR.zahlung, einleitung: CUR.einleitung }); await save(); location.hash = '#/beleg/' + nb.id; return; }
       case 'status': { CUR.status = btn.dataset.s; await save(); return route(); }
       case 'storno': return storno(CUR);
+      case 'zahlung': return zahlungForm(belegById(btn.dataset.id));
+      case 'zdel': { if (!confirm('Diese Zahlung löschen?')) return; CUR.zahlungen = (CUR.zahlungen || []).filter(z => z.id !== btn.dataset.z); CUR.status = offenBetrag(CUR) <= 0.005 && (CUR.zahlungen.length || CUR.status !== 'bezahlt') ? 'bezahlt' : 'offen'; await save(); return route(); }
+      case 'zf': { e.preventDefault(); ZF = btn.dataset.k; return route(); }
+      case 'csv': return exportCsv();
       case 'export': { download(new Blob([JSON.stringify(DB.data, null, 1)], { type: 'application/json' }), `kuhtiq-sicherung-${today()}.json`); return; }
       case 'install': { if (INSTALL) { INSTALL.prompt(); INSTALL = null; } return; }
     }
