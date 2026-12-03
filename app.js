@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.5.0';
+const APPVERSION = '1.6.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -74,7 +74,17 @@ function defaultData() {
         spende: 'Die oben aufgeführten Gegenstände wurden unentgeltlich als Sachspende zur Förderung des Feuerwehrwesens und des Ehrenamts übergeben. Eine Gegenleistung wurde nicht vereinbart.\nDer angegebene Wert entspricht dem Einkaufspreis zum Zeitpunkt der Übergabe.\nWir bitten um Ausstellung einer Zuwendungsbestätigung (Sachzuwendung) nach amtlichem Muster.',
         steuerhinweis: 'Steuerfreie innergemeinschaftliche Lieferung gem. § 4 Nr. 1b UStG.'
       },
-      kundennrNaechste: 1001
+      kundennrNaechste: 1001,
+      mail: { absender: '', clientId: '', signatur: 'KUHTIQ GmbH · Im Anger 10 · 65529 Waldems\nGeschäftsführer: Kai Humm · Amtsgericht Wiesbaden · HRB34493 · USt-IdNr. DE363 569 255', vorlagen: [
+        { id: 'v1', name: 'Angebot', art: 'angebot', betreff: 'Ihr Angebot {nummer} von der {firma}', text: '{anrede}\n\nvielen Dank für Ihre Anfrage. Anbei erhalten Sie unser Angebot {nummer} vom {datum} über {betrag} (brutto). Das Angebot ist gültig bis {gueltig}.\n\nFür Rückfragen stehe ich Ihnen gerne zur Verfügung. Wir freuen uns auf Ihren Auftrag.' },
+        { id: 'v2', name: 'Angebot nachfassen', art: 'angebot', betreff: 'Nachfrage zu unserem Angebot {nummer}', text: '{anrede}\n\nvor einigen Tagen haben wir Ihnen unser Angebot {nummer} über {betrag} gesendet. Haben Sie noch Fragen dazu? Das Angebot gilt noch bis {gueltig}. Zur Sicherheit finden Sie es noch einmal im Anhang.' },
+        { id: 'v3', name: 'Auftragsbestätigung', art: 'auftrag', betreff: 'Auftragsbestätigung {nummer}', text: '{anrede}\n\nvielen Dank für Ihren Auftrag. Anbei erhalten Sie unsere Auftragsbestätigung {nummer} vom {datum} über {betrag}. Bitte prüfen Sie die Angaben und melden Sie sich, falls etwas nicht stimmt.' },
+        { id: 'v4', name: 'Rechnung', art: 'rechnung', betreff: 'Rechnung {nummer} von der {firma}', text: '{anrede}\n\nanbei erhalten Sie unsere Rechnung {nummer} vom {datum} über {betrag}.\nBitte überweisen Sie den Betrag bis {faellig} unter Angabe der Rechnungsnummer {nummer}.\n\nVielen Dank für Ihren Auftrag.' },
+        { id: 'v5', name: 'Rechnung mit 50 % Anzahlung', art: 'rechnung', betreff: 'Rechnung {nummer}: Anzahlung', text: '{anrede}\n\nanbei erhalten Sie unsere Rechnung {nummer} vom {datum} über {betrag}.\nBitte überweisen Sie die Anzahlung von {anzahlung} umgehend unter Angabe der Rechnungsnummer {nummer}. Der Restbetrag ist nach Lieferung fällig.' },
+        { id: 'v6', name: 'Zahlungserinnerung', art: 'rechnung', betreff: 'Zahlungserinnerung zur Rechnung {nummer}', text: '{anrede}\n\nsicher ist es Ihrer Aufmerksamkeit entgangen: Unsere Rechnung {nummer} vom {datum} war am {faellig} fällig. Offen ist noch ein Betrag von {offen}.\nBitte überweisen Sie den Betrag in den nächsten Tagen. Sollten Sie bereits gezahlt haben, betrachten Sie diese Nachricht bitte als gegenstandslos.' },
+        { id: 'v7', name: 'Stornorechnung', art: 'storno', betreff: 'Stornorechnung {nummer}', text: '{anrede}\n\nanbei erhalten Sie unsere Stornorechnung {nummer}. {bezug}' },
+        { id: 'v8', name: 'Sachspende', art: 'spende', betreff: 'Sachspende {nummer}: Bitte um Zuwendungsbestätigung', text: '{anrede}\n\nanbei erhalten Sie den Beleg {nummer} zu unserer Sachspende vom {datum} im Wert von {netto}. Wir würden uns freuen, wenn Sie uns dafür eine Zuwendungsbestätigung (Sachzuwendung) nach amtlichem Muster ausstellen.' }
+      ] }
     },
     kunden: [{ id: uid(), kundennr: 'K-1000', typ: 'firma', firma: 'Malerbetriebe Hermann Brück GmbH & Co. KG', zusatz: '', anrede: '', vorname: '', nachname: '', strasse: 'Geister Landweg 8-13', plz: '48153', ort: 'Münster', land: 'Deutschland', email: '', telefon: '', ustid: '', rabatt: 0, notiz: '' }],
     artikel: [
@@ -272,6 +282,7 @@ function viewEditor(b) {
     if (b.art === 'auftrag') acts.push(`<button class="btn gold" data-act="convert" data-to="rechnung">In Rechnung umwandeln</button>`);
     if (b.art === 'rechnung' && b.status === 'offen') acts.push(`<button class="btn gold" data-act="zahlung" data-id="${b.id}">Zahlung erfassen</button>`);
     if (b.art === 'rechnung' && b.status !== 'storniert') acts.push(`<button class="btn danger" data-act="storno">Stornieren</button>`);
+    acts.unshift(`<button class="btn pri" data-act="mail">✉ Per E-Mail senden</button>`);
     banner = `<div class="banner lock"><span>🔒 <b>${ART[b.art]} ${esc(b.nummer)}</b> ist abgeschlossen und kann nicht mehr geändert werden.</span><span class="grow"></span>${acts.join('')}</div>`;
   }
   const links = [src && `aus ${ART[src.art]} <a href="#/beleg/${src.id}">${esc(src.nummer || 'Entwurf')}</a>`, ...kinder.map(x => `→ ${ART[x.art]} <a href="#/beleg/${x.id}">${esc(x.nummer || 'Entwurf')}</a>`)].filter(Boolean);
@@ -310,6 +321,7 @@ function viewEditor(b) {
     <div class="card tot" id="totals">${totalsHtml(b, c, lock)}</div>
     <div class="intern" id="intern">${internHtml(c)}</div>
     ${zahlungenHtml(b)}
+    ${versandHtml(b)}
     <div class="card grid">
       <button class="btn" data-act="preview">PDF-Vorschau</button>
       ${lock ? `<button class="btn pri" data-act="pdf">PDF herunterladen${FS.ok ? ' / im Ordner speichern' : ''}</button><button class="btn" data-act="copy">Als neuen Entwurf kopieren</button>`
@@ -452,6 +464,7 @@ function viewSettings() {
     <div><label>Text Sachspende</label><textarea data-s="texte.spende">${esc(t.spende)}</textarea></div>
     <div><label>Standardgrund bei 0 % USt.</label><textarea data-s="texte.steuerhinweis">${esc(t.steuerhinweis)}</textarea></div>
   </div>
+  ${mailSettingsHtml()}
   <h2>Datensicherung</h2><div class="card bar" style="margin:0">
     <button class="btn" data-act="export">Sicherung exportieren (.json)</button>
     <label class="btn" style="margin:0;color:inherit;font-size:inherit">Sicherung importieren<input type="file" accept=".json,application/json" data-act="import" hidden></label>
@@ -528,6 +541,103 @@ function exportCsv() {
     return [q(b.nummer), dde(b.datum), re ? dde(faellig(b)) : '', q(kundeVon(b)), fmt(c.netto), fmt(c.steuer), fmt(c.brutto), fmt(re ? bezahltAnz(b) : 0), fmt(offenBetrag(b)), q(re ? STATUS[zahlStatus(b)] : 'Storno'), q(b.bezug)].join(';');
   });
   download(new Blob(['﻿' + [head.join(';'), ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' }), `KUHTIQ Rechnungen ${today()}.csv`);
+}
+
+// ---------- E-Mail (Gmail) ----------
+const GMAIL_CLIENT_ID = '';
+const bytesB64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+const utf8B64 = s => bytesB64(new TextEncoder().encode(s));
+const mimeHdr = s => /^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${utf8B64(s)}?=`;
+const wrap76 = s => s.replace(/.{1,76}/g, '$&\r\n');
+function anredeFuer(k) {
+  if (k && k.nachname && /^herr/i.test(k.anrede || '')) return `Sehr geehrter Herr ${k.nachname},`;
+  if (k && k.nachname && /^frau/i.test(k.anrede || '')) return `Sehr geehrte Frau ${k.nachname},`;
+  return 'Sehr geehrte Damen und Herren,';
+}
+function platzhalter(text, b) {
+  const c = calc(b), k = kundeById(b.kundeId), F = S().firma, z = ZAHLUNG[b.zahlung];
+  const map = { anrede: anredeFuer(k), kunde: kundeVon(b), nummer: b.nummer || '', datum: dde(b.datum), betrag: eur(c.brutto), netto: eur(c.netto), faellig: dde(faellig(b)), offen: eur(b.art === 'rechnung' ? offenBetrag(b) : c.brutto), gueltig: dde(b.gueltigBis), firma: F.name, gf: F.gf, anzahlung: eur(r2(c.brutto * ((z && z.anz) || 50) / 100)), bezug: b.bezug || '' };
+  return String(text || '').replace(/\{(\w+)\}/g, (m, key) => key in map ? map[key] : m);
+}
+const vorlagenFuer = b => (S().mail.vorlagen || []).filter(v => v.art === b.art || v.art === 'alle');
+let GTOKEN = null, GCLIENT = null;
+function gisLaden() {
+  return window.google?.accounts?.oauth2 ? Promise.resolve() : new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.onload = res; s.onerror = () => rej(new Error('Google-Anmeldung konnte nicht geladen werden. Besteht eine Internetverbindung?')); document.head.appendChild(s); });
+}
+function tokenHolen() {
+  return new Promise((res, rej) => {
+    if (GTOKEN && GTOKEN.exp > Date.now() + 60000) return res(GTOKEN.token);
+    const id = S().mail.clientId || GMAIL_CLIENT_ID;
+    if (!id) return rej(new Error('Der Gmail-Versand ist noch nicht eingerichtet (Einstellungen › E-Mail).'));
+    GCLIENT = google.accounts.oauth2.initTokenClient({ client_id: id, scope: 'https://www.googleapis.com/auth/gmail.send', login_hint: S().mail.absender || undefined,
+      callback: r => r.error ? rej(new Error('Google-Anmeldung abgebrochen: ' + r.error)) : (GTOKEN = { token: r.access_token, exp: Date.now() + (r.expires_in || 3600) * 1000 }, res(r.access_token)),
+      error_callback: e => rej(new Error('Google-Anmeldung abgebrochen' + (e && e.type ? ' (' + e.type + ')' : '') + '.')) });
+    GCLIENT.requestAccessToken({ prompt: '' });
+  });
+}
+function mailForm(b) {
+  const k = kundeById(b.kundeId), vl = vorlagenFuer(b), v = vl[0] || { betreff: '{nummer}', text: '{anrede}\n\n' };
+  gisLaden().catch(() => { });
+  const opts = vl.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('') || '<option value="">(keine Vorlage)</option>';
+  modal(`<h2>${ART[b.art]} ${esc(b.nummer)} per E-Mail senden</h2>
+  <form class="grid g2" id="mf"><div><label>An</label><input type="email" name="an" value="${esc(k?.email || '')}" placeholder="kunde@beispiel.de"></div>
+  <div><label>Kopie an (optional)</label><input type="email" name="cc"></div>
+  <div class="span2"><label>Vorlage</label><select name="vorlage" data-act="vorlage">${opts}</select></div>
+  <div class="span2"><label>Betreff</label><input name="betreff" value="${esc(platzhalter(v.betreff, b))}"></div>
+  <div class="span2"><label>Text</label><textarea name="text" style="min-height:220px">${esc(platzhalter(v.text, b) + '\n\nMit freundlichen Grüßen\n' + S().firma.gf + '\n\n' + (S().mail.signatur || ''))}</textarea></div>
+  <div class="span2 small muted">📎 ${esc(pdfName(b))} wird angehängt. Versand über Ihr Gmail-Konto${S().mail.absender ? ' (' + esc(S().mail.absender) + ')' : ''}, die Mail erscheint danach in Gmail unter „Gesendet“.</div></form>
+  <div class="actions"><button class="btn" data-m="close">Abbrechen</button><button class="btn pri" data-m="ok">Jetzt senden</button></div>`,
+    async () => {
+      const fd = Object.fromEntries(new FormData($('#mf')));
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(fd.an.trim())) return toast('Bitte eine gültige E-Mail-Adresse eingeben.', true);
+      let token;
+      try { await gisLaden(); token = await tokenHolen(); } catch (e) { return toast(e.message, true); }
+      toast('Wird gesendet …');
+      try {
+        const pdf = new Uint8Array(await (await pdfBlob(b)).arrayBuffer()), fn = pdfName(b), bd = 'kq' + uid();
+        const mime = [`To: ${fd.an.trim()}`, fd.cc.trim() ? `Cc: ${fd.cc.trim()}` : null, `Subject: ${mimeHdr(fd.betreff)}`, 'MIME-Version: 1.0', `Content-Type: multipart/mixed; boundary="${bd}"`, '',
+          `--${bd}`, 'Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', wrap76(utf8B64(fd.text)),
+          `--${bd}`, `Content-Type: application/pdf; name="${mimeHdr(fn)}"`, `Content-Disposition: attachment; filename="${mimeHdr(fn)}"`, 'Content-Transfer-Encoding: base64', '', wrap76(bytesB64(pdf)), `--${bd}--`, ''].filter(x => x !== null).join('\r\n');
+        const raw = btoa(mime).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        const r = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ raw }) });
+        if (r.status === 401) GTOKEN = null;
+        if (!r.ok) throw new Error(`Gmail meldet Fehler ${r.status}: ${(await r.json().catch(() => ({}))).error?.message || ''}`);
+        (b.versand ||= []).push({ datum: new Date().toISOString(), an: fd.an.trim(), betreff: fd.betreff });
+        if (k && !k.email) k.email = fd.an.trim();
+        await save(); closeModal(); route(); toast(`${ART[b.art]} ${b.nummer} wurde an ${fd.an.trim()} gesendet.`);
+      } catch (e) { toast('Senden fehlgeschlagen: ' + e.message, true); }
+      return false;
+    });
+}
+function versandHtml(b) {
+  const v = b.versand || []; if (!v.length) return '';
+  return `<div class="card"><b>E-Mail-Versand</b>${v.map(x => `<div class="zrow"><span>${new Date(x.datum).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}</span><span class="small">${esc(x.an)}</span></div>`).join('')}</div>`;
+}
+function vorlageForm(v) {
+  const isNew = !v; v = v || { id: uid(), name: '', art: 'rechnung', betreff: '', text: '{anrede}\n\n' };
+  const arten = { angebot: 'Angebot', auftrag: 'Auftragsbestätigung', rechnung: 'Rechnung', storno: 'Stornorechnung', spende: 'Sachspende', alle: 'alle Belegarten' };
+  modal(`<h2>${isNew ? 'Neue E-Mail-Vorlage' : 'E-Mail-Vorlage bearbeiten'}</h2><form class="grid g2" id="vf">
+  <div><label>Name</label><input name="name" value="${esc(v.name)}"></div><div><label>Für</label><select name="art">${Object.entries(arten).map(([a, l]) => `<option value="${a}" ${a === v.art ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+  <div class="span2"><label>Betreff</label><input name="betreff" value="${esc(v.betreff)}"></div>
+  <div class="span2"><label>Text (Gruß und Signatur werden automatisch angefügt)</label><textarea name="text" style="min-height:180px">${esc(v.text)}</textarea></div>
+  <div class="span2 small muted">Platzhalter: {anrede} {kunde} {nummer} {datum} {betrag} {netto} {offen} {faellig} {gueltig} {anzahlung} {bezug} {firma} {gf}</div></form>
+  <div class="actions">${isNew ? '' : '<button class="btn danger" data-m="del" style="margin-right:auto">Löschen</button>'}<button class="btn" data-m="close">Abbrechen</button><button class="btn pri" data-m="ok">Speichern</button></div>`,
+    async act => {
+      const L = S().mail.vorlagen;
+      if (act === 'del') { if (!confirm('Vorlage löschen?')) return false; S().mail.vorlagen = L.filter(x => x.id !== v.id); }
+      else { const fd = Object.fromEntries(new FormData($('#vf'))); if (!fd.name) return toast('Bitte einen Namen eingeben.', true); Object.assign(v, fd); if (isNew) L.push(v); }
+      await save(); route(); return true;
+    });
+}
+function mailSettingsHtml() {
+  const m = S().mail;
+  return `<h2>E-Mail-Versand (Gmail)</h2><div class="card grid g2">
+    <div><label>Absender-Adresse (Ihr Google-Workspace-Konto)</label><input data-s="mail.absender" value="${esc(m.absender)}" placeholder="info@kuhtiq.de"></div>
+    <div><label>Google-Client-ID (wird bei der Einrichtung eingetragen)</label><input data-s="mail.clientId" value="${esc(m.clientId)}" placeholder="${GMAIL_CLIENT_ID ? 'voreingestellt' : '…apps.googleusercontent.com'}"></div>
+    <div class="span2"><label>Signatur unter jeder E-Mail</label><textarea data-s="mail.signatur" style="min-height:90px">${esc(m.signatur)}</textarea></div>
+    <div class="span2"><label>Vorlagen</label>${(m.vorlagen || []).map(v => `<div class="zrow" style="border-bottom:1px solid var(--line)"><span><b>${esc(v.name)}</b> <span class="small muted">· ${esc(v.betreff)}</span></span><button class="btn sm" data-act="vorlage-edit" data-id="${v.id}">Bearbeiten</button></div>`).join('')}
+    <button class="btn" style="margin-top:10px" data-act="vorlage-new">+ Neue Vorlage</button></div>
+  </div>`;
 }
 
 // ---------- Übersicht ----------
@@ -622,6 +732,7 @@ document.addEventListener('change', async e => {
   }
   if (el.dataset.act === 'import') return importFile(el.files[0]);
   if (el.dataset.act === 'uj') { UJ = el.value; return route(); }
+  if (el.dataset.act === 'vorlage' && CUR) { const v = S().mail.vorlagen.find(x => x.id === el.value); if (v) { const f = $('#mf'); f.betreff.value = platzhalter(v.betreff, CUR); f.text.value = platzhalter(v.text, CUR) + '\n\nMit freundlichen Grüßen\n' + S().firma.gf + '\n\n' + (S().mail.signatur || ''); } return; }
   if (CUR && CUR.status === 'entwurf' && (el.dataset.p === 'steuer' || el.dataset.f === 'datum' || el.dataset.f === 'zahlung')) { if (el.dataset.f === 'datum' && CUR.art === 'angebot') CUR.gueltigBis = addDays(el.value, num(S().texte.angebotGueltigTage) || 14); await save(); route(); }
   else if (CUR && el.closest?.('.pos,.tot')) { const ae = document.activeElement; await save(); if (!ae || !ae.closest('.pos,.tot')) route(); }
 });
@@ -675,6 +786,9 @@ document.addEventListener('click', async e => {
       case 'zdel': { if (!confirm('Diese Zahlung löschen?')) return; CUR.zahlungen = (CUR.zahlungen || []).filter(z => z.id !== btn.dataset.z); CUR.status = offenBetrag(CUR) <= 0.005 && (CUR.zahlungen.length || CUR.status !== 'bezahlt') ? 'bezahlt' : 'offen'; await save(); return route(); }
       case 'zf': { e.preventDefault(); ZF = btn.dataset.k; return route(); }
       case 'csv': return exportCsv();
+      case 'mail': return mailForm(CUR);
+      case 'vorlage-new': return vorlageForm(null);
+      case 'vorlage-edit': return vorlageForm(S().mail.vorlagen.find(v => v.id === btn.dataset.id));
       case 'export': { download(new Blob([JSON.stringify(DB.data, null, 1)], { type: 'application/json' }), `kuhtiq-sicherung-${today()}.json`); return; }
       case 'install': { if (INSTALL) { INSTALL.prompt(); INSTALL = null; } return; }
     }
