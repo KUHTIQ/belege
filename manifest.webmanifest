@@ -1,0 +1,14 @@
+{
+  "name": "KUHTIQ Belege",
+  "short_name": "KUHTIQ",
+  "description": "Angebote, Aufträge und Rechnungen der KUHTIQ GmbH",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6f5f0",
+  "theme_color": "#004225",
+  "lang": "de",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" }
+  ]
+}

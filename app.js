@@ -1,0 +1,601 @@
+/* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
+'use strict';
+const APPVERSION = '1.0.0';
+const DATAFILE = 'kuhtiq-daten.json';
+
+// ---------- Hilfen ----------
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
+const num = v => { if (typeof v === 'number') return isFinite(v) ? v : 0; let s = String(v ?? '').trim().replace(/[\s€%]/g, ''); if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.'); const n = parseFloat(s); return isFinite(n) ? n : 0; };
+const fmt = (n, max = 2) => num(n).toLocaleString('de-DE', { minimumFractionDigits: Math.min(2, max), maximumFractionDigits: max });
+const eur = n => KPDF.money(num(n));
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
+const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+const dde = KPDF.dde;
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const norm = s => String(s ?? '').toLowerCase();
+const ART = { angebot: 'Angebot', auftrag: 'Auftrag', rechnung: 'Rechnung', storno: 'Stornorechnung' };
+const ARTPL = { angebot: 'Angebote', auftrag: 'Aufträge', rechnung: 'Rechnungen' };
+const PREFIX = { angebot: 'AN-', auftrag: 'AB-', rechnung: '', storno: 'ST-' };
+const STATUS = { entwurf: 'Entwurf', offen: 'Offen', angenommen: 'Angenommen', abgelehnt: 'Abgelehnt', abgerechnet: 'Abgerechnet', bezahlt: 'Bezahlt', storniert: 'Storniert' };
+
+function toast(msg, err) { const t = $('#toast'); t.textContent = msg; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, err ? 6000 : 2600); }
+
+// ---------- Datenmodell ----------
+function defaultData() {
+  return {
+    version: 1, savedAt: null,
+    settings: {
+      firma: {
+        name: 'KUHTIQ GmbH', strasse: 'Im Anger 10', plzOrt: '65529 Waldems', gf: 'Kai Humm',
+        registergericht: 'Amtsgericht Wiesbaden', hrb: 'HRB34493', ustid: 'DE363 569 255', steuernr: '',
+        bank: 'Kreissparkasse Limburg', iban: 'DE54 5115 0018 0090 9780 24', bic: '', kontoinhaber: 'Kai Uwe Humm'
+      },
+      nummern: { praefix: 'RP', modus: 'vorgang', startNeuesJahr: 1, zaehler: { vorgang: { jahr: 2026, naechste: 101 }, rechnung: { jahr: 2026, naechste: 1 } } },
+      texte: {
+        rabattBezeichnung: 'Sonderrabatt', angebotGueltigTage: 14,
+        angebot: '',
+        auftrag: 'Vielen Dank für Ihren Auftrag, den wir hiermit bestätigen.\nLieferzeit: 1 bis 3 Tage nach Zahlungseingang',
+        rechnung: 'Lieferzeit: 1 bis 3 Tage nach Zahlungseingang\nZahlungsbedingungen: Sofort fällig, ohne Abzug.\nDer Versand der Ware erfolgt nach Zahlungseingang.',
+        steuerhinweis: 'Steuerfreie innergemeinschaftliche Lieferung gem. § 4 Nr. 1b UStG.'
+      },
+      kundennrNaechste: 1001
+    },
+    kunden: [{ id: uid(), kundennr: 'K-1000', typ: 'firma', firma: 'Malerbetriebe Hermann Brück GmbH & Co. KG', zusatz: '', anrede: '', vorname: '', nachname: '', strasse: 'Geister Landweg 8-13', plz: '48153', ort: 'Münster', land: 'Deutschland', email: '', telefon: '', ustid: '', rabatt: 0, notiz: '' }],
+    artikel: [
+      { id: uid(), nr: 'RE-001', name: 'Rettungsengel® Notfallstift 2-in-1', beschreibung: '', einheit: 'Stk.', ek: 0, vk: 10.92, steuer: 19, rabatt: 0 },
+      { id: uid(), nr: 'VS-001', name: 'Verpackung und Versand', beschreibung: '', einheit: 'pauschal', ek: 0, vk: 10.08, steuer: 19, rabatt: 0 }
+    ],
+    belege: []
+  };
+}
+function migrate(d) { const def = defaultData(); d.settings = Object.assign({}, def.settings, d.settings || {}); for (const k of ['firma', 'nummern', 'texte']) d.settings[k] = Object.assign({}, def.settings[k], d.settings[k] || {}); d.kunden ||= []; d.artikel ||= []; d.belege ||= []; return d; }
+
+const DB = { data: null };
+const S = () => DB.data.settings;
+
+// ---------- Speicher: IndexedDB + OneDrive-Ordner ----------
+let _db;
+function idb() { return _db ||= new Promise((res, rej) => { const r = indexedDB.open('kuhtiq-belege', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+async function kvGet(k) { const db = await idb(); return new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
+async function kvSet(k, v) { const db = await idb(); return new Promise((res, rej) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(v, k); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); }); }
+
+const FS = { handle: null, ok: false, supported: 'showDirectoryPicker' in window, error: '' };
+async function writePath(parts, content) {
+  let d = FS.handle;
+  for (const p of parts.slice(0, -1)) d = await d.getDirectoryHandle(p, { create: true });
+  const fh = await d.getFileHandle(parts[parts.length - 1], { create: true });
+  const w = await fh.createWritable(); await w.write(content); await w.close();
+}
+async function folderInit() {
+  if (!FS.supported) return;
+  FS.handle = await kvGet('dir');
+  if (FS.handle) { try { FS.ok = (await FS.handle.queryPermission({ mode: 'readwrite' })) === 'granted'; } catch { FS.ok = false; } if (FS.ok) await folderSync(); }
+}
+async function folderConnect(pickNew) {
+  try {
+    if (pickNew || !FS.handle) { FS.handle = await window.showDirectoryPicker({ id: 'kuhtiq', mode: 'readwrite', startIn: 'documents' }); await kvSet('dir', FS.handle); }
+    FS.ok = (await FS.handle.requestPermission({ mode: 'readwrite' })) === 'granted';
+    if (FS.ok) { await folderSync(); toast('Ordner verbunden: ' + FS.handle.name); }
+  } catch (e) { if (e.name !== 'AbortError') toast('Ordner konnte nicht verbunden werden: ' + e.message, true); }
+  renderStorage(); route();
+}
+async function folderSync() {
+  try {
+    const fh = await FS.handle.getFileHandle(DATAFILE);
+    const d = JSON.parse(await (await fh.getFile()).text());
+    if (!DB.data.savedAt || (d.savedAt && d.savedAt > DB.data.savedAt)) { DB.data = migrate(d); await kvSet('data', DB.data); }
+    else if (d.savedAt !== DB.data.savedAt) await folderWrite();
+  } catch (e) { if (e.name === 'NotFoundError') await folderWrite(); else { FS.error = e.message; throw e; } }
+}
+async function folderWrite() {
+  await writePath([DATAFILE], JSON.stringify(DB.data, null, 1));
+  const t = today();
+  if ((await kvGet('lastBackup')) !== t) { await writePath(['Sicherungen', `kuhtiq-daten-${t}.json`], JSON.stringify(DB.data)); await kvSet('lastBackup', t); }
+}
+async function save() {
+  DB.data.savedAt = new Date().toISOString();
+  await kvSet('data', DB.data);
+  if (FS.ok) { try { await folderWrite(); FS.error = ''; } catch (e) { FS.ok = false; FS.error = e.message; toast('Speichern im Ordner fehlgeschlagen – Daten sind lokal gesichert. ' + e.message, true); } }
+  renderStorage();
+}
+function renderStorage() {
+  const el = $('#storage'); if (!el) return;
+  if (!FS.supported) { el.innerHTML = `<span class="dot"></span>Nur lokal gespeichert<br><span class="small">Ordner-Speicherung braucht Chrome oder Edge am PC.</span>`; return; }
+  if (FS.ok) el.innerHTML = `<span class="dot ok"></span>Gespeichert in<br><b>${esc(FS.handle.name)}</b>`;
+  else if (FS.handle) el.innerHTML = `<span class="dot"></span>Ordner nicht verbunden<button class="btn sm" data-act="folder">„${esc(FS.handle.name)}“ verbinden</button>`;
+  else el.innerHTML = `<span class="dot"></span>Noch kein Speicherordner<button class="btn sm" data-act="folder-new">OneDrive-Ordner wählen</button>`;
+}
+
+// ---------- Rechnen ----------
+function calc(b) {
+  const rates = {}; let zw = 0, ek = 0;
+  const lines = b.positionen.map(p => {
+    const brutto = r2(num(p.menge) * num(p.preis));
+    const rab = r2(brutto * num(p.rabatt) / 100);
+    const net = r2(brutto - rab);
+    const rate = num(p.steuer);
+    rates[rate] = r2((rates[rate] || 0) + net); zw = r2(zw + net); ek += num(p.menge) * num(p.ek);
+    return { brutto, rab, net };
+  });
+  const gr = num(b.gesamtrabatt); let grAmt = 0;
+  const groups = Object.keys(rates).map(Number).sort((a, b) => b - a).map(rate => {
+    const ra = r2(rates[rate] * gr / 100); grAmt = r2(grAmt + ra);
+    const net = r2(rates[rate] - ra); return { rate, net, tax: r2(net * rate / 100) };
+  });
+  const netto = r2(zw - grAmt), steuer = r2(groups.reduce((s, g) => s + g.tax, 0));
+  return { lines, zwischensumme: zw, gesamtrabattBetrag: grAmt, netto, groups, steuer, brutto: r2(netto + steuer), ek: r2(ek), marge: r2(netto - ek) };
+}
+
+// ---------- Kunden / Adressen ----------
+const kundeById = id => DB.data.kunden.find(k => k.id === id);
+const kundeName = k => !k ? '' : (k.typ === 'firma' && k.firma ? k.firma : [k.vorname, k.nachname].filter(Boolean).join(' ') || k.firma);
+function kundeAddress(k) {
+  if (!k) return [];
+  const person = [k.anrede, k.vorname, k.nachname].filter(Boolean).join(' ');
+  const l = [];
+  if (k.typ === 'firma' && k.firma) { l.push(k.firma); if (k.zusatz) l.push(k.zusatz); else if (person) l.push('z. Hd. ' + person); }
+  else l.push(person || k.firma);
+  if (k.strasse) l.push(k.strasse);
+  l.push([k.plz, k.ort].filter(Boolean).join(' '));
+  if (k.land && !/^(deutschland|de|germany)$/i.test(k.land.trim())) l.push(k.land.toUpperCase());
+  return l.filter(Boolean);
+}
+const addressLines = b => b.adresse ? b.adresse : kundeAddress(kundeById(b.kundeId));
+
+// ---------- Nummern ----------
+function takeNumber(key, datum) {
+  const n = S().nummern, c = n.zaehler[key], y = +datum.slice(0, 4);
+  if (y > c.jahr) { c.jahr = y; c.naechste = num(n.startNeuesJahr) || 1; }
+  const v = `${n.praefix} ${y}-${String(c.naechste).padStart(3, '0')}`; c.naechste++; return v;
+}
+function previewNumber(art) {
+  const n = S().nummern;
+  const key = n.modus === 'separat' && art === 'rechnung' ? 'rechnung' : 'vorgang';
+  const c = n.zaehler[key], y = new Date().getFullYear();
+  const z = y > c.jahr ? (num(n.startNeuesJahr) || 1) : c.naechste;
+  return PREFIX[art] + `${n.praefix} ${y}-${String(z).padStart(3, '0')}`;
+}
+function assignNumber(b) {
+  const n = S().nummern;
+  if (b.art === 'storno') { b.nummer = n.modus === 'separat' ? takeNumber('rechnung', b.datum) : 'ST-' + b.vorgangRechnung; }
+  else if (b.art === 'rechnung' && n.modus === 'separat') { if (!b.vorgang) b.vorgang = takeNumber('vorgang', b.datum); b.nummer = takeNumber('rechnung', b.datum); }
+  else { if (!b.vorgang) b.vorgang = takeNumber('vorgang', b.datum); b.nummer = PREFIX[b.art] + b.vorgang; }
+  if (DB.data.belege.some(x => x !== b && x.nummer === b.nummer)) throw new Error(`Die Nummer ${b.nummer} ist schon vergeben. Bitte unter Einstellungen den Zähler prüfen.`);
+}
+const shortNr = b => (b.art === 'angebot' || b.art === 'auftrag') && b.vorgang ? b.vorgang : b.nummer;
+
+// ---------- Belege ----------
+function newBeleg(art, src) {
+  const t = S().texte, d = today();
+  const b = { id: uid(), art, status: 'entwurf', nummer: null, vorgang: null, datum: d, leistungsdatum: '', gueltigBis: art === 'angebot' ? addDays(d, num(t.angebotGueltigTage) || 14) : '', kundeId: null, adresse: null, positionen: [], gesamtrabatt: 0, einleitung: '', bezug: '', hinweise: t[art] || '', steuerhinweis: t.steuerhinweis, bezugId: null, erstellt: new Date().toISOString() };
+  if (src) {
+    Object.assign(b, { kundeId: src.kundeId, positionen: structuredClone(src.positionen), gesamtrabatt: src.gesamtrabatt, vorgang: src.vorgang, bezugId: src.id, steuerhinweis: src.steuerhinweis });
+    if (src.art === 'angebot') b.bezug = `Bezug: Angebot ${src.nummer} vom ${dde(src.datum)}`;
+    if (src.art === 'auftrag') b.bezug = src.bezug ? src.bezug + `\nAuftragsbestätigung ${src.nummer} vom ${dde(src.datum)}` : `Bezug: Auftragsbestätigung ${src.nummer} vom ${dde(src.datum)}`;
+  }
+  DB.data.belege.push(b); return b;
+}
+const belegById = id => DB.data.belege.find(b => b.id === id);
+const ctx = () => ({ settings: S(), calc, num, addressLines, shortNr, kunde: b => kundeById(b.kundeId) });
+
+async function pdfBlob(b) { const doc = await KPDF.build(b, ctx()); return doc.output('blob'); }
+function pdfName(b) { return `${ART[b.art]} ${(b.nummer || 'Entwurf').replace(/[\\/:*?"<>|]/g, '-')}.pdf`; }
+async function storePdf(b, blob) {
+  if (!FS.ok) return false;
+  try { await writePath([b.datum.slice(0, 4), ARTPL[b.art === 'storno' ? 'rechnung' : b.art], pdfName(b)], blob); return true; }
+  catch (e) { toast('PDF konnte nicht im Ordner gespeichert werden: ' + e.message, true); return false; }
+}
+function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+
+// ---------- Router ----------
+let CUR = null; // aktueller Beleg im Editor
+function route() {
+  const h = location.hash.replace(/^#\/?/, '') || 'belege/rechnung';
+  const [view, arg] = h.split('/');
+  document.querySelectorAll('.side a').forEach(a => a.classList.toggle('on', a.dataset.nav === (view === 'belege' ? arg : view === 'beleg' ? (belegById(arg)?.art === 'storno' ? 'rechnung' : belegById(arg)?.art) : view)));
+  const app = $('#app');
+  if (view !== 'beleg') CUR = null;
+  if (view === 'belege') app.innerHTML = viewList(arg || 'rechnung');
+  else if (view === 'beleg') { CUR = belegById(arg); app.innerHTML = CUR ? viewEditor(CUR) : '<div class="empty">Beleg nicht gefunden.</div>'; }
+  else if (view === 'kunden') app.innerHTML = viewKunden();
+  else if (view === 'artikel') app.innerHTML = viewArtikel();
+  else if (view === 'einstellungen') app.innerHTML = viewSettings();
+  window.scrollTo(0, 0);
+}
+window.addEventListener('hashchange', route);
+
+// ---------- Ansicht: Belegliste ----------
+let LISTQ = '';
+function viewList(art) {
+  const all = DB.data.belege.filter(b => b.art === art || (art === 'rechnung' && b.art === 'storno'));
+  const q = norm(LISTQ);
+  const rows = all.filter(b => !q || norm([b.nummer, kundeName(kundeById(b.kundeId)), (b.adresse || []).join(' ')].join(' ')).includes(q))
+    .sort((a, b) => (b.datum + b.erstellt).localeCompare(a.datum + a.erstellt));
+  const offen = art === 'rechnung' ? all.filter(b => b.art === 'rechnung' && b.status === 'offen').reduce((s, b) => s + calc(b).brutto, 0) : 0;
+  return `<h1>${ARTPL[art]}</h1>
+  <div class="bar"><input class="search" placeholder="Suchen nach Nummer oder Kunde…" value="${esc(LISTQ)}" data-f="listq">
+  <span class="grow"></span>${art === 'rechnung' && offen ? `<span class="muted">Offen: <b>${eur(offen)}</b></span>` : ''}
+  <button class="btn pri" data-act="new" data-art="${art}">+ Neue${art === 'angebot' ? 's Angebot' : art === 'auftrag' ? 'r Auftrag' : ' Rechnung'}</button></div>
+  ${rows.length ? `<table class="list"><thead><tr><th>Nummer</th><th>Kunde</th><th class="hide-m">Datum</th><th class="r">Brutto</th><th>Status</th></tr></thead><tbody>
+  ${rows.map(b => `<tr data-open="${b.id}"><td class="mono">${b.nummer ? esc(b.nummer) : '<span class="muted">Entwurf</span>'}${b.art === 'storno' ? ' <span class="small muted">Storno</span>' : ''}</td>
+    <td>${esc(kundeName(kundeById(b.kundeId)) || (b.adresse || [])[0] || '—')}</td><td class="hide-m">${dde(b.datum)}</td>
+    <td class="r mono">${eur(calc(b).brutto)}</td><td><span class="chip ${b.status}">${STATUS[b.status]}</span></td></tr>`).join('')}
+  </tbody></table>` : `<div class="empty">${q ? 'Nichts gefunden.' : `Noch keine ${ARTPL[art]}. Mit „+ Neu…“ legen Sie die erste an.`}</div>`}`;
+}
+
+// ---------- Ansicht: Editor ----------
+function viewEditor(b) {
+  const lock = b.status !== 'entwurf';
+  const ro = lock ? 'readonly' : '';
+  const k = kundeById(b.kundeId);
+  const c = calc(b);
+  const src = b.bezugId && belegById(b.bezugId);
+  const kinder = DB.data.belege.filter(x => x.bezugId === b.id);
+  let banner = '';
+  if (lock) {
+    const acts = [];
+    if (b.art === 'angebot') { acts.push(`<button class="btn" data-act="convert" data-to="auftrag">In Auftrag umwandeln</button>`, `<button class="btn gold" data-act="convert" data-to="rechnung">In Rechnung umwandeln</button>`); if (b.status === 'offen') acts.push(`<button class="btn" data-act="status" data-s="abgelehnt">Abgelehnt</button>`); }
+    if (b.art === 'auftrag') acts.push(`<button class="btn gold" data-act="convert" data-to="rechnung">In Rechnung umwandeln</button>`);
+    if (b.art === 'rechnung' && b.status === 'offen') acts.push(`<button class="btn gold" data-act="status" data-s="bezahlt">Als bezahlt markieren</button>`);
+    if (b.art === 'rechnung' && b.status === 'bezahlt') acts.push(`<button class="btn" data-act="status" data-s="offen">Wieder offen</button>`);
+    if (b.art === 'rechnung' && b.status !== 'storniert') acts.push(`<button class="btn danger" data-act="storno">Stornieren</button>`);
+    banner = `<div class="banner lock"><span>🔒 <b>${ART[b.art]} ${esc(b.nummer)}</b> ist abgeschlossen und kann nicht mehr geändert werden.</span><span class="grow"></span>${acts.join('')}</div>`;
+  }
+  const links = [src && `aus ${ART[src.art]} <a href="#/beleg/${src.id}">${esc(src.nummer || 'Entwurf')}</a>`, ...kinder.map(x => `→ ${ART[x.art]} <a href="#/beleg/${x.id}">${esc(x.nummer || 'Entwurf')}</a>`)].filter(Boolean);
+  return `<div class="bar"><a class="btn sm" href="#/belege/${b.art === 'storno' ? 'rechnung' : b.art}">← ${ARTPL[b.art === 'storno' ? 'rechnung' : b.art]}</a><span class="grow"></span>${links.length ? `<span class="small muted">${links.join(' · ')}</span>` : ''}</div>
+  <h1>${ART[b.art]} ${b.nummer ? esc(b.nummer) : `<span class="muted" style="font-weight:400">Entwurf – wird ${esc(b.vorgang ? PREFIX[b.art] + b.vorgang : previewNumber(b.art))}</span>`} <span class="chip ${b.status}">${STATUS[b.status]}</span></h1>
+  ${banner}
+  <div class="ed"><div>
+    <div class="card grid g2">
+      <div class="span2"><label>Kunde</label>
+        ${lock ? `<div class="addr">${esc(addressLines(b).join('\n'))}</div>` : `<div class="combo"><input id="kq" placeholder="Kunde suchen…" value="${esc(kundeName(k))}" data-combo="kunde" autocomplete="off"><div class="drop" id="kdrop" hidden></div></div>
+        ${k ? `<div class="addr">${esc(kundeAddress(k).join('\n'))}</div>` : ''}`}
+      </div>
+      <div><label>${b.art === 'angebot' ? 'Angebotsdatum' : 'Datum'}</label><input type="date" value="${b.datum}" data-f="datum" ${ro}></div>
+      ${b.art === 'rechnung' ? `<div><label>Leistungs-/Lieferdatum</label><input type="date" value="${b.leistungsdatum}" data-f="leistungsdatum" ${ro} placeholder=""><div class="small muted">leer = Rechnungsdatum</div></div>` : ''}
+      ${b.art === 'angebot' ? `<div><label>Gültig bis</label><input type="date" value="${b.gueltigBis}" data-f="gueltigBis" ${ro}></div>` : ''}
+    </div>
+
+    <h2>Positionen</h2>
+    <div class="card">
+      <div class="pos-head"><span>Pos</span><span>Artikel / Leistung</span><span class="r">Menge</span><span>Einheit</span><span class="r">Preis netto</span><span class="r">Rabatt %</span><span>USt.</span><span class="r">Gesamt</span><span></span></div>
+      <div id="positions">${b.positionen.map((p, i) => posRow(p, i, c.lines[i], lock)).join('')}</div>
+      ${lock ? '' : `<div class="combo" style="margin-top:10px"><input id="aq" placeholder="+ Artikel suchen oder freie Position eingeben (Enter)…" data-combo="artikel" autocomplete="off"><div class="drop" id="adrop" hidden></div></div>`}
+    </div>
+
+    <h2>Texte</h2>
+    <div class="card grid">
+      <div><label>Einleitung (über der Tabelle, optional)</label><textarea data-f="einleitung" ${ro} style="min-height:50px">${esc(b.einleitung)}</textarea></div>
+      <div><label>Bezug</label><textarea data-f="bezug" ${ro} style="min-height:44px">${esc(b.bezug)}</textarea></div>
+      <div><label>Hinweise (Lieferzeit, Zahlungsbedingungen …)</label><textarea data-f="hinweise" ${ro}>${esc(b.hinweise)}</textarea></div>
+      ${c.groups.some(g => g.rate === 0) ? `<div><label>Grund für 0 % USt. (Pflichtangabe)</label><textarea data-f="steuerhinweis" ${ro} style="min-height:44px">${esc(b.steuerhinweis)}</textarea></div>` : ''}
+      ${b.art === 'rechnung' || b.art === 'storno' ? `<div class="small muted">Bankverbindung und Verwendungszweck werden automatisch angefügt.</div>` : ''}
+    </div>
+  </div>
+  <div class="ed-side">
+    <div class="card tot" id="totals">${totalsHtml(b, c, lock)}</div>
+    <div class="intern" id="intern">${internHtml(c)}</div>
+    <div class="card grid">
+      <button class="btn" data-act="preview">PDF-Vorschau</button>
+      ${lock ? `<button class="btn pri" data-act="pdf">PDF herunterladen${FS.ok ? ' / im Ordner speichern' : ''}</button><button class="btn" data-act="copy">Als neuen Entwurf kopieren</button>`
+      : `<button class="btn pri" data-act="finalize">Abschließen &amp; Nummer vergeben</button>
+         <button class="btn danger" data-act="delete">Entwurf löschen</button>`}
+    </div>
+  </div></div>`;
+}
+function posRow(p, i, L, lock) {
+  const ro = lock ? 'readonly' : '', dis = lock ? 'disabled' : '';
+  const ekInfo = num(p.ek) ? `EK ${fmt(p.ek, 4)} € · Marge ${num(p.preis) ? fmt((1 - num(p.ek) / (num(p.preis) * (1 - num(p.rabatt) / 100))) * 100, 1) : '–'} %` : '';
+  return `<div class="pos" data-i="${i}">
+    <span class="nr">${String(i + 1).padStart(2, '0')}</span>
+    <div class="main"><input value="${esc(p.name)}" data-p="name" ${ro} placeholder="Bezeichnung"><textarea class="desc" data-p="beschreibung" ${ro} placeholder="Beschreibung (optional)">${esc(p.beschreibung)}</textarea>${ekInfo ? `<div class="ek">🔒 ${ekInfo}</div>` : ''}</div>
+    <div data-lab="Menge"><input class="r" value="${fmt(p.menge, 3)}" data-p="menge" ${ro} inputmode="decimal"></div>
+    <div data-lab="Einheit"><input value="${esc(p.einheit)}" data-p="einheit" ${ro}></div>
+    <div data-lab="Preis netto"><input class="r" value="${fmt(p.preis, 4)}" data-p="preis" ${ro} inputmode="decimal"></div>
+    <div data-lab="Rabatt %"><input class="r" value="${num(p.rabatt) ? fmt(p.rabatt, 2) : ''}" data-p="rabatt" ${ro} inputmode="decimal" placeholder="0"></div>
+    <div data-lab="USt."><select data-p="steuer" ${dis}>${[19, 7, 0].map(r => `<option value="${r}" ${num(p.steuer) === r ? 'selected' : ''}>${r} %</option>`).join('')}</select></div>
+    <span class="sum" data-sum>${eur(L.net)}${L.rab ? `<div class="small muted">−${fmt(L.rab)} Rabatt</div>` : ''}</span>
+    <span class="tools">${lock ? '' : `<button data-act="up" title="nach oben">↑</button><button data-act="down" title="nach unten">↓</button><button data-act="delpos" title="entfernen">✕</button>`}</span>
+  </div>`;
+}
+function totalsHtml(b, c, lock) {
+  return `${c.gesamtrabattBetrag ? `<div><span>Zwischensumme</span><span class="mono">${eur(c.zwischensumme)}</span></div>` : ''}
+    <div><span>Rabatt auf alles %</span><input class="r" style="width:80px;padding:4px 8px" value="${num(b.gesamtrabatt) ? fmt(b.gesamtrabatt) : ''}" placeholder="0" data-f="gesamtrabatt" ${lock ? 'readonly' : ''} inputmode="decimal"></div>
+    ${c.gesamtrabattBetrag ? `<div><span>abzgl. Rabatt</span><span class="mono">−${fmt(c.gesamtrabattBetrag)} €</span></div>` : ''}
+    <div><span>Netto</span><span class="mono">${eur(c.netto)}</span></div>
+    ${c.groups.map(g => `<div><span>USt. ${g.rate} %</span><span class="mono">${eur(g.tax)}</span></div>`).join('')}
+    <div class="big"><span>Brutto</span><span class="mono">${eur(c.brutto)}</span></div>`;
+}
+function internHtml(c) {
+  return c.ek ? `<b>🔒 Nur intern</b> – erscheint nie auf dem Beleg<div style="margin-top:6px">Einkauf: ${eur(c.ek)}<br>Rohertrag: <b>${eur(c.marge)}</b> (${c.netto ? fmt(c.marge / c.netto * 100, 1) : 0} %)</div>` : `<b>🔒 Nur intern</b><div class="small" style="margin-top:4px">Hinterlegen Sie Einkaufspreise bei den Artikeln, dann sehen Sie hier Ihren Rohertrag.</div>`;
+}
+function refreshTotals() {
+  const c = calc(CUR);
+  document.querySelectorAll('#positions .pos').forEach(el => { const L = c.lines[+el.dataset.i]; el.querySelector('[data-sum]').innerHTML = eur(L.net) + (L.rab ? `<div class="small muted">−${fmt(L.rab)} Rabatt</div>` : ''); });
+  const tf = document.activeElement?.dataset.f === 'gesamtrabatt';
+  if (!tf) $('#totals').innerHTML = totalsHtml(CUR, c, false);
+  $('#intern').innerHTML = internHtml(c);
+}
+
+// ---------- Kunden ----------
+let KQ = '';
+function viewKunden() {
+  const q = norm(KQ);
+  const rows = DB.data.kunden.filter(k => !q || norm(Object.values(k).join(' ')).includes(q)).sort((a, b) => kundeName(a).localeCompare(kundeName(b), 'de'));
+  return `<h1>Kunden</h1><div class="bar"><input class="search" placeholder="Suchen…" value="${esc(KQ)}" data-f="kq"><span class="grow"></span><button class="btn pri" data-act="kunde-new">+ Neuer Kunde</button></div>
+  ${rows.length ? `<table class="list"><thead><tr><th>Nr.</th><th>Name</th><th class="hide-m">Ort</th><th class="hide-m">E-Mail</th><th>Art</th></tr></thead><tbody>
+  ${rows.map(k => `<tr data-kunde="${k.id}"><td class="mono">${esc(k.kundennr)}</td><td>${esc(kundeName(k))}</td><td class="hide-m">${esc([k.plz, k.ort].filter(Boolean).join(' '))}</td><td class="hide-m">${esc(k.email)}</td><td><span class="chip">${k.typ === 'firma' ? 'Firma' : 'Privat'}</span></td></tr>`).join('')}
+  </tbody></table>` : '<div class="empty">Keine Kunden gefunden.</div>'}`;
+}
+function kundeForm(k, onSave, isNew = !k) {
+  k = k || { id: uid(), typ: 'firma', land: 'Deutschland', rabatt: 0 };
+  const f = (key, lab, cls = '', type = 'text') => `<div class="${cls}"><label>${lab}</label><input type="${type}" name="${key}" value="${esc(key === 'rabatt' ? (num(k[key]) ? fmt(k[key]) : '') : k[key])}"></div>`;
+  modal(`<h2>${isNew ? 'Neuer Kunde' : 'Kunde bearbeiten'}</h2><form class="grid g2" id="kf">
+    <div class="span2"><label>Art</label><select name="typ"><option value="firma" ${k.typ === 'firma' ? 'selected' : ''}>Firma</option><option value="privat" ${k.typ === 'privat' ? 'selected' : ''}>Privatkunde</option></select></div>
+    ${f('firma', 'Firmenname', 'span2')}${f('zusatz', 'Adresszusatz (z. B. Abteilung, z. Hd. …)', 'span2')}
+    ${f('anrede', 'Anrede (Herr/Frau)')}<div></div>${f('vorname', 'Vorname')}${f('nachname', 'Nachname')}
+    ${f('strasse', 'Straße und Hausnummer', 'span2')}${f('plz', 'PLZ')}${f('ort', 'Ort')}${f('land', 'Land')}${f('ustid', 'USt-IdNr. des Kunden')}
+    ${f('email', 'E-Mail', '', 'email')}${f('telefon', 'Telefon')}${f('rabatt', 'Standardrabatt % (auf ganze Belege)')}${f('kundennr', 'Kundennummer')}
+    <div class="span2"><label>Notiz (intern)</label><textarea name="notiz">${esc(k.notiz)}</textarea></div>
+  </form><div class="actions">${isNew ? '' : '<button class="btn danger" data-m="del" style="margin-right:auto">Löschen</button>'}<button class="btn" data-m="close">Abbrechen</button><button class="btn pri" data-m="ok">Speichern</button></div>`,
+    async act => {
+      if (act === 'del') {
+        if (DB.data.belege.some(b => b.kundeId === k.id)) return toast('Kunde hat Belege und kann nicht gelöscht werden.', true);
+        if (!confirm('Kunde wirklich löschen?')) return false;
+        DB.data.kunden = DB.data.kunden.filter(x => x.id !== k.id); await save(); route(); return true;
+      }
+      const fd = Object.fromEntries(new FormData($('#kf')));
+      fd.rabatt = num(fd.rabatt);
+      if (!fd.firma && !fd.nachname) return toast('Bitte Firmenname oder Nachname angeben.', true);
+      Object.assign(k, fd);
+      if (!k.kundennr) k.kundennr = 'K-' + (S().kundennrNaechste++);
+      if (isNew) DB.data.kunden.push(k);
+      await save(); onSave ? onSave(k) : route(); return true;
+    });
+}
+
+// ---------- Artikel ----------
+let AQ = '';
+function viewArtikel() {
+  const q = norm(AQ);
+  const rows = DB.data.artikel.filter(a => !q || norm([a.nr, a.name, a.beschreibung].join(' ')).includes(q)).sort((a, b) => a.name.localeCompare(b.name, 'de'));
+  return `<h1>Artikel</h1><div class="bar"><input class="search" placeholder="Suchen…" value="${esc(AQ)}" data-f="aq"><span class="grow"></span><button class="btn pri" data-act="artikel-new">+ Neuer Artikel</button></div>
+  ${rows.length ? `<table class="list"><thead><tr><th class="hide-m">Nr.</th><th>Bezeichnung</th><th class="r">VK netto</th><th class="r hide-m">EK 🔒</th><th class="r hide-m">Rabatt</th><th class="hide-m">USt.</th></tr></thead><tbody>
+  ${rows.map(a => `<tr data-artikel="${a.id}"><td class="mono hide-m">${esc(a.nr)}</td><td>${esc(a.name)}</td><td class="r mono">${eur(a.vk)}</td><td class="r mono hide-m muted">${num(a.ek) ? eur(a.ek) : '–'}</td><td class="r hide-m">${num(a.rabatt) ? fmt(a.rabatt) + ' %' : ''}</td><td class="hide-m">${a.steuer} %</td></tr>`).join('')}
+  </tbody></table>` : '<div class="empty">Keine Artikel gefunden.</div>'}`;
+}
+function artikelForm(a) {
+  const isNew = !a; a = a || { id: uid(), einheit: 'Stk.', steuer: 19, ek: 0, vk: 0, rabatt: 0 };
+  const f = (key, lab, cls = '', money) => `<div class="${cls}"><label>${lab}</label><input name="${key}" value="${esc(money ? (num(a[key]) || key === 'vk' ? fmt(a[key], 4) : '') : a[key])}" ${money ? 'inputmode="decimal"' : ''}></div>`;
+  modal(`<h2>${isNew ? 'Neuer Artikel' : 'Artikel bearbeiten'}</h2><form class="grid g2" id="af">
+    ${f('nr', 'Artikelnummer')}${f('einheit', 'Einheit (Stk., Std., pauschal …)')}${f('name', 'Bezeichnung', 'span2')}
+    <div class="span2"><label>Beschreibung (erscheint klein unter der Bezeichnung)</label><textarea name="beschreibung">${esc(a.beschreibung)}</textarea></div>
+    ${f('vk', 'Verkaufspreis netto €', '', 1)}${f('ek', 'Einkaufspreis netto € 🔒 nur intern', '', 1)}
+    ${f('rabatt', 'Standardrabatt %', '', 1)}<div><label>Umsatzsteuer</label><select name="steuer">${[19, 7, 0].map(r => `<option value="${r}" ${num(a.steuer) === r ? 'selected' : ''}>${r} %</option>`).join('')}</select></div>
+  </form><div class="actions">${isNew ? '' : '<button class="btn danger" data-m="del" style="margin-right:auto">Löschen</button>'}<button class="btn" data-m="close">Abbrechen</button><button class="btn pri" data-m="ok">Speichern</button></div>`,
+    async act => {
+      if (act === 'del') { if (!confirm('Artikel löschen? Bestehende Belege bleiben unverändert.')) return false; DB.data.artikel = DB.data.artikel.filter(x => x.id !== a.id); await save(); route(); return true; }
+      const fd = Object.fromEntries(new FormData($('#af')));
+      if (!fd.name) return toast('Bitte eine Bezeichnung eingeben.', true);
+      Object.assign(a, fd, { vk: num(fd.vk), ek: num(fd.ek), rabatt: num(fd.rabatt), steuer: num(fd.steuer) });
+      if (isNew) DB.data.artikel.push(a);
+      await save(); route(); return true;
+    });
+}
+
+// ---------- Einstellungen ----------
+function viewSettings() {
+  const s = S(), F = s.firma, n = s.nummern, t = s.texte;
+  const f = (path, lab, val, cls = '') => `<div class="${cls}"><label>${lab}</label><input data-s="${path}" value="${esc(val)}"></div>`;
+  return `<h1>Einstellungen</h1>
+  <h2>Speicherort (OneDrive)</h2><div class="card">
+    ${FS.supported ? `<p style="margin-top:0">Wählen Sie einen Ordner <b>in Ihrem OneDrive</b>, z. B. <i>OneDrive › KUHTIQ Belege</i>. Dort speichert die App automatisch alle Daten (${DATAFILE}), jeden Tag eine Sicherung im Unterordner „Sicherungen“ und jedes abgeschlossene PDF sortiert nach Jahr.</p>
+    <p>${FS.ok ? `<span class="dot ok"></span>Verbunden mit <b>${esc(FS.handle.name)}</b>` : FS.handle ? `<span class="dot"></span>Ordner „${esc(FS.handle.name)}“ muss neu freigegeben werden.` : '<span class="dot"></span>Noch kein Ordner gewählt – Daten liegen nur in diesem Browser.'}</p>
+    <button class="btn pri" data-act="folder-new">${FS.handle ? 'Anderen Ordner wählen' : 'Ordner wählen'}</button> ${FS.handle && !FS.ok ? '<button class="btn" data-act="folder">Wieder verbinden</button>' : ''}`
+    : '<p style="margin:0">Dieser Browser kann nicht direkt in Ordner speichern. Bitte am PC Chrome oder Edge verwenden. Bis dahin: regelmäßig unten „Sicherung exportieren“.</p>'}
+  </div>
+  <h2>Firma &amp; Briefpapier</h2><div class="card grid g3">
+    ${f('firma.name', 'Firmenname', F.name)}${f('firma.strasse', 'Straße', F.strasse)}${f('firma.plzOrt', 'PLZ Ort', F.plzOrt)}
+    ${f('firma.gf', 'Geschäftsführer', F.gf)}${f('firma.registergericht', 'Registergericht', F.registergericht)}${f('firma.hrb', 'Handelsregister', F.hrb)}
+    ${f('firma.ustid', 'USt-IdNr.', F.ustid)}${f('firma.steuernr', 'Steuernummer (optional)', F.steuernr)}<div></div>
+    ${f('firma.bank', 'Bank', F.bank)}${f('firma.iban', 'IBAN', F.iban)}${f('firma.bic', 'BIC (optional)', F.bic)}
+    ${f('firma.kontoinhaber', 'Kontoinhaber', F.kontoinhaber)}
+  </div>
+  <h2>Nummernkreise</h2><div class="card grid g3">
+    ${f('nummern.praefix', 'Kürzel', n.praefix)}
+    <div class="span2"><label>Rechnungsnummer</label><select data-s="nummern.modus">
+      <option value="vorgang" ${n.modus === 'vorgang' ? 'selected' : ''}>passend zum Vorgang (AN-RP 2026-101 → AB-RP 2026-101 → RP 2026-101)</option>
+      <option value="separat" ${n.modus === 'separat' ? 'selected' : ''}>eigene lückenlose Rechnungsfolge</option></select></div>
+    ${f('nummern.zaehler.vorgang.naechste', 'Nächste Vorgangsnummer', n.zaehler.vorgang.naechste)}${f('nummern.zaehler.vorgang.jahr', 'Jahr des Zählers', n.zaehler.vorgang.jahr)}${f('nummern.startNeuesJahr', 'Startnummer im neuen Jahr', n.startNeuesJahr)}
+    ${n.modus === 'separat' ? f('nummern.zaehler.rechnung.naechste', 'Nächste Rechnungsnummer', n.zaehler.rechnung.naechste) + f('nummern.zaehler.rechnung.jahr', 'Jahr Rechnungszähler', n.zaehler.rechnung.jahr) : ''}
+    <div class="span2 small muted" style="align-self:end">Nächstes Angebot wird: <b>${esc(previewNumber('angebot'))}</b>, nächste neue Rechnung: <b>${esc(previewNumber('rechnung'))}</b></div>
+  </div>
+  <h2>Standardtexte</h2><div class="card grid g2">
+    ${f('texte.rabattBezeichnung', 'Bezeichnung für Rabatte', t.rabattBezeichnung)}${f('texte.angebotGueltigTage', 'Angebote gültig (Tage)', t.angebotGueltigTage)}
+    <div><label>Hinweise Rechnung</label><textarea data-s="texte.rechnung">${esc(t.rechnung)}</textarea></div>
+    <div><label>Hinweise Auftragsbestätigung</label><textarea data-s="texte.auftrag">${esc(t.auftrag)}</textarea></div>
+    <div><label>Hinweise Angebot</label><textarea data-s="texte.angebot">${esc(t.angebot)}</textarea></div>
+    <div><label>Standardgrund bei 0 % USt.</label><textarea data-s="texte.steuerhinweis">${esc(t.steuerhinweis)}</textarea></div>
+  </div>
+  <h2>Datensicherung</h2><div class="card bar" style="margin:0">
+    <button class="btn" data-act="export">Sicherung exportieren (.json)</button>
+    <label class="btn" style="margin:0;color:inherit;font-size:inherit">Sicherung importieren<input type="file" accept=".json,application/json" data-act="import" hidden></label>
+    <span class="grow"></span>${INSTALL ? '<button class="btn gold" data-act="install">Als App installieren</button>' : ''}
+  </div>
+  <p class="small muted">KUHTIQ Belege ${APPVERSION} · Daten zuletzt gespeichert: ${DB.data.savedAt ? new Date(DB.data.savedAt).toLocaleString('de-DE') : '–'}</p>`;
+}
+
+// ---------- Modal ----------
+let MODALCB = null;
+function modal(html, cb, wide) { const m = $('#modal'); m.innerHTML = `<div class="box ${wide ? 'wide' : ''}">${html}</div>`; m.hidden = false; MODALCB = cb; m.querySelector('input,select,textarea')?.focus(); }
+function closeModal() { const m = $('#modal'); m.hidden = true; m.innerHTML = ''; MODALCB = null; }
+$('#modal').addEventListener('click', async e => {
+  if (e.target.id === 'modal') return closeModal();
+  const a = e.target.closest('[data-m]')?.dataset.m; if (!a) return;
+  if (a === 'close') return closeModal();
+  if (MODALCB && (await MODALCB(a)) === true) closeModal();
+});
+
+// ---------- Combo-Suche (Kunde / Artikel) ----------
+function comboUpdate(input) {
+  const type = input.dataset.combo, q = norm(input.value);
+  const drop = $(type === 'kunde' ? '#kdrop' : '#adrop');
+  let items;
+  if (type === 'kunde') {
+    items = DB.data.kunden.filter(k => !q || norm([kundeName(k), k.ort, k.kundennr, k.nachname].join(' ')).includes(q)).slice(0, 12)
+      .map(k => `<div data-pick="${k.id}"><span>${esc(kundeName(k))}</span><span class="small muted">${esc(k.ort)}</span></div>`);
+    items.push(`<div data-pick="__new"><b>+ Neuen Kunden anlegen${q ? ': „' + esc(input.value) + '“' : ''}</b></div>`);
+  } else {
+    items = DB.data.artikel.filter(a => !q || norm([a.nr, a.name].join(' ')).includes(q)).slice(0, 12)
+      .map(a => `<div data-pick="${a.id}"><span>${esc(a.name)}</span><span class="small muted">${eur(a.vk)}</span></div>`);
+    if (q) items.push(`<div data-pick="__free"><span>Freie Position: <b>${esc(input.value)}</b></span></div>`);
+  }
+  drop.innerHTML = items.join(''); drop.hidden = !items.length;
+  drop.firstElementChild?.classList.add('act');
+}
+async function comboPick(type, id, text) {
+  if (type === 'kunde') {
+    if (id === '__new') return kundeForm(text ? { id: uid(), typ: 'firma', land: 'Deutschland', firma: text, rabatt: 0 } : null, k => { if (!DB.data.kunden.includes(k)) DB.data.kunden.push(k); setKunde(k); }, true);
+    setKunde(kundeById(id));
+  } else {
+    const a = id !== '__free' && DB.data.artikel.find(x => x.id === id);
+    CUR.positionen.push(a ? { artikelId: a.id, name: a.name, beschreibung: a.beschreibung || '', menge: 1, einheit: a.einheit, preis: a.vk, ek: a.ek, rabatt: a.rabatt || 0, steuer: a.steuer }
+      : { artikelId: null, name: text, beschreibung: '', menge: 1, einheit: 'Stk.', preis: 0, ek: 0, rabatt: 0, steuer: 19 });
+    await save(); route();
+    const rows = document.querySelectorAll('#positions .pos'); rows[rows.length - 1]?.querySelector('[data-p="menge"]')?.select();
+    $('#aq')?.focus();
+  }
+}
+async function setKunde(k) { CUR.kundeId = k.id; if (num(k.rabatt) && !num(CUR.gesamtrabatt)) CUR.gesamtrabatt = num(k.rabatt); await save(); route(); }
+
+// ---------- Ereignisse ----------
+document.addEventListener('input', e => {
+  const el = e.target;
+  if (el.dataset.f === 'listq') { LISTQ = el.value; const pos = el.selectionStart; route(); const n = $('[data-f="listq"]'); n.focus(); n.setSelectionRange(pos, pos); return; }
+  if (el.dataset.f === 'kq' || el.dataset.f === 'aq') { if (el.dataset.f === 'kq') KQ = el.value; else AQ = el.value; const f = el.dataset.f, pos = el.selectionStart; route(); const n = $(`[data-f="${f}"]`); n.focus(); n.setSelectionRange(pos, pos); return; }
+  if (el.dataset.combo) return comboUpdate(el);
+  if (!CUR || CUR.status !== 'entwurf') return;
+  if (el.dataset.p) { const i = +el.closest('.pos').dataset.i; const p = CUR.positionen[i]; p[el.dataset.p] = ['menge', 'preis', 'rabatt', 'steuer'].includes(el.dataset.p) ? num(el.value) : el.value; refreshTotals(); debounceSave(); }
+  else if (el.dataset.f && el.closest('.ed')) { CUR[el.dataset.f] = el.dataset.f === 'gesamtrabatt' ? num(el.value) : el.value; if (el.dataset.f === 'gesamtrabatt') refreshTotals(); debounceSave(); }
+});
+document.addEventListener('change', async e => {
+  const el = e.target;
+  if (el.dataset.s) { // Einstellungen
+    const path = el.dataset.s.split('.'); let o = S(); while (path.length > 1) o = o[path.shift()];
+    const old = o[path[0]]; o[path[0]] = typeof old === 'number' ? num(el.value) : el.value;
+    await save(); if (el.dataset.s.startsWith('nummern')) route(); else toast('Gespeichert'); return;
+  }
+  if (el.dataset.act === 'import') return importFile(el.files[0]);
+  if (CUR && CUR.status === 'entwurf' && (el.dataset.p === 'steuer' || el.dataset.f === 'datum')) { if (el.dataset.f === 'datum' && CUR.art === 'angebot') CUR.gueltigBis = addDays(el.value, num(S().texte.angebotGueltigTage) || 14); await save(); route(); }
+  else if (CUR && el.closest?.('.pos,.tot')) { const ae = document.activeElement; await save(); if (!ae || !ae.closest('.pos,.tot')) route(); }
+});
+document.addEventListener('focusout', e => {
+  const el = e.target;
+  if (el.dataset?.combo) setTimeout(() => { const d = $(el.dataset.combo === 'kunde' ? '#kdrop' : '#adrop'); if (d) d.hidden = true; }, 180);
+  if (CUR && CUR.status === 'entwurf' && el.dataset?.p && ['menge', 'preis', 'rabatt'].includes(el.dataset.p)) el.value = el.dataset.p === 'rabatt' && !num(el.value) ? '' : fmt(el.value, el.dataset.p === 'preis' ? 4 : el.dataset.p === 'menge' ? 3 : 2);
+  if (CUR && el.dataset?.f === 'gesamtrabatt') refreshTotals();
+});
+document.addEventListener('focusin', e => { if (e.target.dataset?.combo) comboUpdate(e.target); });
+document.addEventListener('keydown', e => {
+  const el = e.target;
+  if (el.dataset?.combo) {
+    const d = $(el.dataset.combo === 'kunde' ? '#kdrop' : '#adrop'); if (!d || d.hidden) return;
+    const items = [...d.children]; let i = items.findIndex(x => x.classList.contains('act'));
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[i]?.classList.remove('act'); i = (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; items[i].classList.add('act'); items[i].scrollIntoView({ block: 'nearest' }); }
+    if (e.key === 'Enter') { e.preventDefault(); const it = items[i]; if (it) comboPick(el.dataset.combo, it.dataset.pick, el.value.trim()); }
+    if (e.key === 'Escape') d.hidden = true;
+  }
+  if (e.key === 'Escape' && !$('#modal').hidden) closeModal();
+});
+document.addEventListener('mousedown', e => { const it = e.target.closest('.drop [data-pick]'); if (it) { e.preventDefault(); const input = it.parentElement.previousElementSibling; comboPick(input.dataset.combo, it.dataset.pick, input.value.trim()); } });
+let saveT; function debounceSave() { clearTimeout(saveT); saveT = setTimeout(save, 600); }
+
+document.addEventListener('click', async e => {
+  const tr = e.target.closest('tr[data-open],tr[data-kunde],tr[data-artikel]');
+  if (tr) { if (tr.dataset.open) location.hash = '#/beleg/' + tr.dataset.open; else if (tr.dataset.kunde) kundeForm(kundeById(tr.dataset.kunde)); else artikelForm(DB.data.artikel.find(a => a.id === tr.dataset.artikel)); return; }
+  const btn = e.target.closest('[data-act]'); if (!btn || btn.tagName === 'INPUT') return;
+  const act = btn.dataset.act;
+  try {
+    switch (act) {
+      case 'folder': return folderConnect(false);
+      case 'folder-new': return folderConnect(true);
+      case 'new': { const b = newBeleg(btn.dataset.art); await save(); location.hash = '#/beleg/' + b.id; setTimeout(() => $('#kq')?.focus(), 50); return; }
+      case 'kunde-new': return kundeForm(null);
+      case 'artikel-new': return artikelForm(null);
+      case 'up': case 'down': case 'delpos': {
+        const i = +btn.closest('.pos').dataset.i, P = CUR.positionen;
+        if (act === 'delpos') P.splice(i, 1); else { const j = act === 'up' ? i - 1 : i + 1; if (j < 0 || j >= P.length) return;[P[i], P[j]] = [P[j], P[i]]; }
+        await save(); return route();
+      }
+      case 'preview': return preview(CUR);
+      case 'finalize': return finalize(CUR);
+      case 'pdf': { const blob = await pdfBlob(CUR); const ok = await storePdf(CUR, blob); download(blob, pdfName(CUR)); if (ok) toast('PDF im OneDrive-Ordner gespeichert'); return; }
+      case 'delete': { if (!confirm('Diesen Entwurf löschen?')) return; DB.data.belege = DB.data.belege.filter(b => b !== CUR); const art = CUR.art; CUR = null; await save(); location.hash = '#/belege/' + art; return; }
+      case 'convert': { const to = btn.dataset.to; const nb = newBeleg(to, CUR); if (CUR.art === 'angebot' && CUR.status === 'offen') CUR.status = 'angenommen'; if (CUR.art === 'auftrag' && to === 'rechnung') CUR.status = 'abgerechnet'; await save(); location.hash = '#/beleg/' + nb.id; toast(`${ART[to]} als Entwurf angelegt – bitte prüfen und abschließen.`); return; }
+      case 'copy': { const nb = newBeleg(CUR.art === 'storno' ? 'rechnung' : CUR.art); Object.assign(nb, { kundeId: CUR.kundeId, positionen: structuredClone(CUR.positionen), gesamtrabatt: CUR.gesamtrabatt, hinweise: CUR.hinweise, einleitung: CUR.einleitung }); await save(); location.hash = '#/beleg/' + nb.id; return; }
+      case 'status': { CUR.status = btn.dataset.s; await save(); return route(); }
+      case 'storno': return storno(CUR);
+      case 'export': { download(new Blob([JSON.stringify(DB.data, null, 1)], { type: 'application/json' }), `kuhtiq-sicherung-${today()}.json`); return; }
+      case 'install': { if (INSTALL) { INSTALL.prompt(); INSTALL = null; } return; }
+    }
+  } catch (err) { console.error(err); toast(err.message, true); }
+});
+
+async function preview(b) {
+  const url = URL.createObjectURL(await pdfBlob(b));
+  modal(`<div class="bar" style="margin-bottom:10px"><h2 style="margin:0">Vorschau ${esc(b.nummer || '(Entwurf)')}</h2><span class="grow"></span><button class="btn" data-m="close">Schließen</button></div><iframe src="${url}"></iframe>`, null, true);
+}
+async function finalize(b) {
+  const probs = [];
+  if (!b.kundeId) probs.push('Kein Kunde gewählt.');
+  if (!b.positionen.length) probs.push('Keine Positionen.');
+  if (b.positionen.some(p => !String(p.name).trim())) probs.push('Eine Position hat keine Bezeichnung.');
+  const c = calc(b); if (c.groups.some(g => g.rate === 0) && !String(b.steuerhinweis).trim()) probs.push('Bei 0 % USt. muss der Grund angegeben werden.');
+  if (probs.length) return toast(probs.join(' '), true);
+  const what = b.vorgang ? PREFIX[b.art] + b.vorgang : previewNumber(b.art);
+  if (!confirm(`${ART[b.art]} abschließen?\n\nDie Nummer wird vergeben (voraussichtlich ${S().nummern.modus === 'separat' && b.art === 'rechnung' ? 'nächste Rechnungsnummer' : what}) und der Beleg kann danach nicht mehr geändert werden.`)) return;
+  b.adresse = kundeAddress(kundeById(b.kundeId));
+  if (b.art === 'rechnung' && !b.leistungsdatum) b.leistungsdatum = b.datum;
+  assignNumber(b);
+  b.status = 'offen'; b.abgeschlossen = new Date().toISOString();
+  await save();
+  const blob = await pdfBlob(b);
+  const ok = await storePdf(b, blob);
+  if (!ok) download(blob, pdfName(b));
+  route(); toast(`${ART[b.art]} ${b.nummer} abgeschlossen${ok ? ' und als PDF im Ordner abgelegt' : ' – PDF wurde heruntergeladen'}.`);
+  preview(b);
+}
+async function storno(b) {
+  if (!confirm(`Rechnung ${b.nummer} stornieren?\n\nEs wird eine Stornorechnung mit negativen Beträgen erstellt. Die Original-Rechnung bleibt erhalten.`)) return;
+  const s = newBeleg('storno');
+  Object.assign(s, { kundeId: b.kundeId, adresse: b.adresse, positionen: b.positionen.map(p => ({ ...p, menge: -num(p.menge) })), gesamtrabatt: b.gesamtrabatt, vorgang: b.vorgang, vorgangRechnung: b.nummer, bezugId: b.id, leistungsdatum: b.leistungsdatum || b.datum, steuerhinweis: b.steuerhinweis, bezug: `Storno zur Rechnung ${b.nummer} vom ${dde(b.datum)}`, hinweise: 'Der Betrag wird verrechnet bzw. erstattet.' });
+  assignNumber(s); s.status = 'offen'; s.abgeschlossen = new Date().toISOString();
+  b.status = 'storniert';
+  await save();
+  const blob = await pdfBlob(s); if (!(await storePdf(s, blob))) download(blob, pdfName(s));
+  location.hash = '#/beleg/' + s.id; toast(`Stornorechnung ${s.nummer} erstellt.`);
+}
+async function importFile(file) {
+  if (!file) return;
+  try {
+    const d = JSON.parse(await file.text());
+    if (!d.settings || !Array.isArray(d.belege)) throw new Error('Das ist keine KUHTIQ-Sicherung.');
+    if (!confirm(`Sicherung vom ${d.savedAt ? new Date(d.savedAt).toLocaleString('de-DE') : '?'} mit ${d.belege.length} Belegen und ${d.kunden.length} Kunden laden?\n\nDie aktuellen Daten werden ersetzt (sie bleiben in der Tagessicherung erhalten).`)) return;
+    DB.data = migrate(d); await save(); route(); toast('Sicherung geladen');
+  } catch (e) { toast('Import fehlgeschlagen: ' + e.message, true); }
+}
+
+// ---------- Installation & Start ----------
+let INSTALL = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); INSTALL = e; });
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
+
+(async function start() {
+  try { DB.data = await kvGet('data'); } catch { }
+  DB.data = DB.data ? migrate(DB.data) : defaultData();
+  if (!DB.data.savedAt) await kvSet('data', DB.data);
+  try { await folderInit(); } catch (e) { toast('OneDrive-Ordner nicht lesbar: ' + e.message, true); }
+  renderStorage(); route();
+})();
