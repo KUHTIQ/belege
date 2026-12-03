@@ -13,8 +13,8 @@
   const qty = n => n.toLocaleString('de-DE', { maximumFractionDigits: 3 });
   const dde = iso => iso ? iso.split('-').reverse().join('.') : '';
 
-  const TITEL = { angebot: 'Angebot', auftrag: 'Auftragsbestätigung', rechnung: 'Rechnung', storno: 'Stornorechnung' };
-  const NRLAB = { angebot: 'AN.-Nr.', auftrag: 'AB-Nr.', rechnung: 'Rg.-Nr.', storno: 'Rg.-Nr.' };
+  const TITEL = { angebot: 'Angebot', auftrag: 'Auftragsbestätigung', rechnung: 'Rechnung', storno: 'Stornorechnung', spende: 'Sachspende' };
+  const NRLAB = { angebot: 'AN.-Nr.', auftrag: 'AB-Nr.', rechnung: 'Rg.-Nr.', storno: 'Rg.-Nr.', spende: 'SP-Nr.' };
 
   // Maße abgeleitet aus dem vorhandenen Briefpapier (A4, mm)
   const X_TXT = 25.5, X_TAB_L = 22.5, X_TAB_R = 192, X_POS = 24, X_ART = 34.6, X_MENGE = 111, X_EP = 151.5, X_GES = 190;
@@ -55,8 +55,8 @@
       font('bold', 9.5);
       t('Pos.', X_POS, y + 5.8); t('Artikel / Leistung', X_ART, y + 5.8);
       t('Menge', X_MENGE, y + 5.8, { align: 'right' });
-      t('Einzelpreis netto', X_EP, y + 5.8, { align: 'right' });
-      t('Gesamt netto', X_GES, y + 5.8, { align: 'right' });
+      t(b.art === 'spende' ? 'Einzelwert netto' : 'Einzelpreis netto', X_EP, y + 5.8, { align: 'right' });
+      t(b.art === 'spende' ? 'Wert netto' : 'Gesamt netto', X_GES, y + 5.8, { align: 'right' });
       font('normal', 9.5);
       return y + 14;
     }
@@ -120,7 +120,7 @@
         t(money(-L.rab), X_GES, yy, { align: 'right' });
         yy += 4.5;
       }
-      if (ctx.num(p.steuer) !== 19 && c.groups.length > 1) {
+      if (ctx.num(p.steuer) !== 19 && c.groups.length > 1 && b.art !== 'spende') {
         font('normal', 7.5, 110); t(`USt. ${qty(ctx.num(p.steuer))} %`, X_EP - 22, y, { align: 'right' }); font('normal', 9.5);
       }
       y = yy + 3;
@@ -135,6 +135,7 @@
     rows.push(['Gesamtbetrag netto', money(c.netto), 'u']);
     c.groups.forEach(g => rows.push([`Umsatzsteuer ${qty(g.rate)} %` + (c.groups.length > 1 ? ` auf ${money(g.net)}` : ''), money(g.tax)]));
     rows.push(['Gesamtbetrag brutto', money(c.brutto), 'b']);
+    if (b.art === 'spende') rows.splice(0, rows.length, ['Gesamtwert der Sachzuwendung', money(c.netto), 'b']);
     if (y + rows.length * 5 + 6 > Y_MAX) y = newPage();
     y += 2;
     rows.forEach(r => {
@@ -164,6 +165,13 @@
       const parts = line === '' ? [''] : doc.splitTextToSize(clean(line), X_TAB_R - X_TXT);
       parts.forEach(p => { if (y > Y_MAX + 8) y = newPage(); t(p, X_TXT, y); y += 4.3; });
     });
+    if (b.art === 'spende') {
+      if (y + 30 > Y_MAX + 8) y = newPage();
+      y += 22; doc.setLineWidth(0.25); doc.setDrawColor(0);
+      doc.line(X_TXT, y, 95, y); doc.line(115, y, X_GES, y);
+      font('normal', 8, 80);
+      t(`Ort, Datum, Unterschrift ${F.name}`, X_TXT, y + 4); t('Ort, Datum, Unterschrift und Stempel Empfänger', 115, y + 4);
+    }
 
     // Seitenzahlen
     const n = doc.getNumberOfPages();

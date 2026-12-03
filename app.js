@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.3.0';
+const APPVERSION = '1.4.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -15,8 +15,8 @@ const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d
 const dde = KPDF.dde;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const norm = s => String(s ?? '').toLowerCase();
-const ART = { angebot: 'Angebot', auftrag: 'Auftrag', rechnung: 'Rechnung', storno: 'Stornorechnung' };
-const ARTPL = { angebot: 'Angebote', auftrag: 'Aufträge', rechnung: 'Rechnungen' };
+const ART = { angebot: 'Angebot', auftrag: 'Auftrag', rechnung: 'Rechnung', storno: 'Stornorechnung', spende: 'Sachspende' };
+const ARTPL = { angebot: 'Angebote', auftrag: 'Aufträge', rechnung: 'Rechnungen', spende: 'Sachspenden' };
 const PREFIX = { angebot: 'AN-', auftrag: 'AB-', rechnung: '', storno: 'ST-' };
 const STATUS = { entwurf: 'Entwurf', offen: 'Offen', angenommen: 'Angenommen', abgelehnt: 'Abgelehnt', abgerechnet: 'Abgerechnet', bezahlt: 'Bezahlt', storniert: 'Storniert', teilbezahlt: 'Teilbezahlt', ueberfaellig: 'Überfällig' };
 
@@ -65,12 +65,13 @@ function defaultData() {
         registergericht: 'Amtsgericht Wiesbaden', hrb: 'HRB34493', ustid: 'DE363 569 255', steuernr: '',
         bank: 'Kreissparkasse Limburg', iban: 'DE54 5115 0018 0090 9780 24', bic: '', kontoinhaber: 'Kai Uwe Humm'
       },
-      nummern: { praefix: { angebot: 'AN', auftrag: 'AB', rechnung: 'RE' }, stellen: 4, startNeuesJahr: 1, zaehler: { angebot: { jahr: 2026, naechste: 1 }, auftrag: { jahr: 2026, naechste: 1 }, rechnung: { jahr: 2026, naechste: 1 } } },
+      nummern: { praefix: { angebot: 'AN', auftrag: 'AB', rechnung: 'RE', spende: 'SP' }, stellen: 4, startNeuesJahr: 1, zaehler: { angebot: { jahr: 2026, naechste: 1 }, auftrag: { jahr: 2026, naechste: 1 }, rechnung: { jahr: 2026, naechste: 1 }, spende: { jahr: 2026, naechste: 1 } } },
       texte: {
         rabattBezeichnung: 'Sonderrabatt', angebotGueltigTage: 14,
         angebot: '',
         auftrag: 'Vielen Dank für Ihren Auftrag, den wir hiermit bestätigen.\nLieferzeit: 1 bis 3 Tage nach Zahlungseingang',
         rechnung: 'Lieferzeit: 1 bis 3 Tage nach Zahlungseingang\nDer Versand der Ware erfolgt nach Zahlungseingang.', zahlungStandard: 'sofort',
+        spende: 'Die oben aufgeführten Gegenstände wurden unentgeltlich als Sachspende zur Förderung des Feuerwehrwesens und des Ehrenamts übergeben. Eine Gegenleistung wurde nicht vereinbart.\nDer angegebene Wert entspricht dem Einkaufspreis zum Zeitpunkt der Übergabe.\nWir bitten um Ausstellung einer Zuwendungsbestätigung (Sachzuwendung) nach amtlichem Muster.',
         steuerhinweis: 'Steuerfreie innergemeinschaftliche Lieferung gem. § 4 Nr. 1b UStG.'
       },
       kundennrNaechste: 1001
@@ -83,7 +84,7 @@ function defaultData() {
     belege: []
   };
 }
-function migrate(d) { const def = defaultData(); d.settings = Object.assign({}, def.settings, d.settings || {}); for (const k of ['firma', 'nummern', 'texte']) d.settings[k] = Object.assign({}, def.settings[k], d.settings[k] || {}); d.settings.texte.rechnung = String(d.settings.texte.rechnung || '').replace(/\nZahlungsbedingungen: Sofort fällig, ohne Abzug\./, ''); if (typeof d.settings.nummern.praefix !== 'object') d.settings.nummern = def.settings.nummern; d.kunden ||= []; d.artikel ||= []; d.belege ||= []; return d; }
+function migrate(d) { const def = defaultData(); d.settings = Object.assign({}, def.settings, d.settings || {}); for (const k of ['firma', 'nummern', 'texte']) d.settings[k] = Object.assign({}, def.settings[k], d.settings[k] || {}); d.settings.texte.rechnung = String(d.settings.texte.rechnung || '').replace(/\nZahlungsbedingungen: Sofort fällig, ohne Abzug\./, ''); if (typeof d.settings.nummern.praefix !== 'object') d.settings.nummern = def.settings.nummern; d.settings.nummern.praefix.spende ||= 'SP'; d.settings.nummern.zaehler.spende ||= { jahr: 2026, naechste: 1 }; d.kunden ||= []; d.artikel ||= []; d.belege ||= []; return d; }
 
 const DB = { data: null };
 const S = () => DB.data.settings;
@@ -198,7 +199,7 @@ const shortNr = b => b.nummer;
 // ---------- Belege ----------
 function newBeleg(art, src) {
   const t = S().texte, d = today();
-  const b = { id: uid(), art, status: 'entwurf', nummer: null, vorgang: null, datum: d, leistungsdatum: '', gueltigBis: art === 'angebot' ? addDays(d, num(t.angebotGueltigTage) || 14) : '', kundeId: null, adresse: null, positionen: [], gesamtrabatt: 0, einleitung: '', bezug: '', hinweise: t[art] || '', zahlung: art === 'storno' ? 'keine' : (t.zahlungStandard || 'sofort'), steuerhinweis: t.steuerhinweis, bezugId: null, erstellt: new Date().toISOString() };
+  const b = { id: uid(), art, status: 'entwurf', nummer: null, vorgang: null, datum: d, leistungsdatum: '', gueltigBis: art === 'angebot' ? addDays(d, num(t.angebotGueltigTage) || 14) : '', kundeId: null, adresse: null, positionen: [], gesamtrabatt: 0, einleitung: '', bezug: '', hinweise: t[art] || '', zahlung: art === 'storno' || art === 'spende' ? 'keine' : (t.zahlungStandard || 'sofort'), steuerhinweis: t.steuerhinweis, bezugId: null, erstellt: new Date().toISOString() };
   if (src) {
     Object.assign(b, { kundeId: src.kundeId, positionen: structuredClone(src.positionen), gesamtrabatt: src.gesamtrabatt, vorgang: src.vorgang, bezugId: src.id, steuerhinweis: src.steuerhinweis, zahlung: src.zahlung || b.zahlung });
     if (src.art === 'angebot') b.bezug = `Bezug: Angebot ${src.nummer} vom ${dde(src.datum)}`;
@@ -248,7 +249,7 @@ function viewList(art) {
   return `<h1>${ARTPL[art]}</h1>
   <div class="bar"><input class="search" placeholder="Suchen nach Nummer oder Kunde…" value="${esc(LISTQ)}" data-f="listq">
   <span class="grow"></span>${art === 'rechnung' && offen ? `<span class="muted">Offen: <b>${eur(offen)}</b></span>` : ''}
-  <button class="btn pri" data-act="new" data-art="${art}">+ Neue${art === 'angebot' ? 's Angebot' : art === 'auftrag' ? 'r Auftrag' : ' Rechnung'}</button></div>
+  <button class="btn pri" data-act="new" data-art="${art}">+ Neue${{ angebot: 's Angebot', auftrag: 'r Auftrag', rechnung: ' Rechnung', spende: ' Sachspende' }[art]}</button></div>
   ${rows.length ? `<table class="list"><thead><tr><th>Nummer</th><th>Kunde</th><th class="hide-m">Datum</th><th class="r">Brutto</th><th>Status</th></tr></thead><tbody>
   ${rows.map(b => `<tr data-open="${b.id}"><td class="mono">${b.nummer ? esc(b.nummer) : '<span class="muted">Entwurf</span>'}${b.art === 'storno' ? ' <span class="small muted">Storno</span>' : ''}</td>
     <td>${esc(kundeName(kundeById(b.kundeId)) || (b.adresse || [])[0] || '—')}</td><td class="hide-m">${dde(b.datum)}</td>
@@ -299,7 +300,7 @@ function viewEditor(b) {
     <div class="card grid">
       <div><label>Einleitung (über der Tabelle, optional)</label><textarea data-f="einleitung" ${ro} style="min-height:50px">${esc(b.einleitung)}</textarea></div>
       <div><label>Bezug</label><textarea data-f="bezug" ${ro} style="min-height:44px">${esc(b.bezug)}</textarea></div>
-      <div><label>Zahlungsbedingung</label><select data-f="zahlung" ${lock ? 'disabled' : ''}>${zahlungOptions(b.zahlung || 'keine')}</select>${zahlungText(b, c) ? `<div class="small muted" style="margin-top:4px">${esc(zahlungText(b, c))}</div>` : ''}</div>
+      <div ${b.art === 'spende' ? 'hidden' : ''}><label>Zahlungsbedingung</label><select data-f="zahlung" ${lock ? 'disabled' : ''}>${zahlungOptions(b.zahlung || 'keine')}</select>${zahlungText(b, c) ? `<div class="small muted" style="margin-top:4px">${esc(zahlungText(b, c))}</div>` : ''}</div>
       <div><label>Hinweise (Lieferzeit, Versand …)</label><textarea data-f="hinweise" ${ro}>${esc(b.hinweise)}</textarea></div>
       ${c.groups.some(g => g.rate === 0) ? `<div><label>Grund für 0 % USt. (Pflichtangabe)</label><textarea data-f="steuerhinweis" ${ro} style="min-height:44px">${esc(b.steuerhinweis)}</textarea></div>` : ''}
       ${b.art === 'rechnung' || b.art === 'storno' ? `<div class="small muted">Bankverbindung und Verwendungszweck werden automatisch angefügt.</div>` : ''}
@@ -325,7 +326,7 @@ function posRow(p, i, L, lock) {
     <div class="main"><input value="${esc(p.name)}" data-p="name" ${ro} placeholder="Bezeichnung"><textarea class="desc" data-p="beschreibung" ${ro} placeholder="Beschreibung (optional)">${esc(p.beschreibung)}</textarea>${ekInfo ? `<div class="ek">🔒 ${ekInfo}</div>` : ''}</div>
     <div data-lab="Menge"><input class="r" value="${fmt(p.menge, 3)}" data-p="menge" ${ro} inputmode="decimal"></div>
     <div data-lab="Einheit"><select data-p="einheit" ${dis}>${unitOptions(p.einheit)}</select></div>
-    <div data-lab="Preis netto"><input class="r" value="${fmt(p.preis, 4)}" data-p="preis" ${ro} inputmode="decimal"></div>
+    <div data-lab="${CUR && CUR.art === 'spende' ? 'Wert netto' : 'Preis netto'}"><input class="r" value="${fmt(p.preis, 4)}" data-p="preis" ${ro} inputmode="decimal"></div>
     <div data-lab="Rabatt %"><input class="r" value="${num(p.rabatt) ? fmt(p.rabatt, 2) : ''}" data-p="rabatt" ${ro} inputmode="decimal" placeholder="0"></div>
     <div data-lab="USt."><select data-p="steuer" ${dis}>${[19, 7, 0].map(r => `<option value="${r}" ${num(p.steuer) === r ? 'selected' : ''}>${r} %</option>`).join('')}</select></div>
     <span class="sum" data-sum>${eur(L.net)}${L.rab ? `<div class="small muted">−${fmt(L.rab)} Rabatt</div>` : ''}</span>
@@ -337,11 +338,12 @@ function totalsHtml(b, c, lock) {
     <div><span>Rabatt auf alles %</span><input class="r" style="width:80px;padding:4px 8px" value="${num(b.gesamtrabatt) ? fmt(b.gesamtrabatt) : ''}" placeholder="0" data-f="gesamtrabatt" ${lock ? 'readonly' : ''} inputmode="decimal"></div>
     ${c.gesamtrabattBetrag ? `<div><span>abzgl. Rabatt</span><span class="mono">−${fmt(c.gesamtrabattBetrag)} €</span></div>` : ''}
     <div><span>Netto</span><span class="mono">${eur(c.netto)}</span></div>
-    ${c.groups.map(g => `<div><span>USt. ${g.rate} %</span><span class="mono">${eur(g.tax)}</span></div>`).join('')}
-    <div class="big"><span>Brutto</span><span class="mono">${eur(c.brutto)}</span></div>`;
+    ${b.art === 'spende' ? '' : c.groups.map(g => `<div><span>USt. ${g.rate} %</span><span class="mono">${eur(g.tax)}</span></div>`).join('')}
+    <div class="big"><span>${b.art === 'spende' ? 'Wert' : 'Brutto'}</span><span class="mono">${eur(b.art === 'spende' ? c.netto : c.brutto)}</span></div>`;
 }
 function internHtml(c) {
-  return c.ek ? `<b>🔒 Nur intern</b> – erscheint nie auf dem Beleg<div style="margin-top:6px">Einkauf: ${eur(c.ek)}<br>Rohertrag: <b>${eur(c.marge)}</b> (${c.netto ? fmt(c.marge / c.netto * 100, 1) : 0} %)</div>` : `<b>🔒 Nur intern</b><div class="small" style="margin-top:4px">Hinterlegen Sie Einkaufspreise bei den Artikeln, dann sehen Sie hier Ihren Rohertrag.</div>`;
+  const sp = CUR && CUR.art === 'spende' ? `<div style="margin-top:8px">Umsatzsteuer auf die Sachspende (unentgeltliche Wertabgabe, zur Buchung): <b>${eur(c.steuer)}</b></div>` : '';
+  return (c.ek ? `<b>🔒 Nur intern</b> – erscheint nie auf dem Beleg<div style="margin-top:6px">Einkauf: ${eur(c.ek)}<br>Rohertrag: <b>${eur(c.marge)}</b> (${c.netto ? fmt(c.marge / c.netto * 100, 1) : 0} %)</div>` : `<b>🔒 Nur intern</b><div class="small" style="margin-top:4px">Hinterlegen Sie Einkaufspreise bei den Artikeln, dann sehen Sie hier Ihren Rohertrag.</div>`) + sp;
 }
 function refreshTotals() {
   const c = calc(CUR);
@@ -436,8 +438,8 @@ function viewSettings() {
     ${f('firma.kontoinhaber', 'Kontoinhaber', F.kontoinhaber)}
   </div>
   <h2>Nummernkreise</h2><div class="card grid g3">
-    ${['angebot', 'auftrag', 'rechnung'].map(a => f(`nummern.praefix.${a}`, `Kürzel ${ART[a]}`, n.praefix[a])).join('')}
-    ${['angebot', 'auftrag', 'rechnung'].map(a => f(`nummern.zaehler.${a}.naechste`, `Nächste Nr. ${ART[a]}`, n.zaehler[a].naechste)).join('')}
+    ${['angebot', 'auftrag', 'rechnung', 'spende'].map(a => f(`nummern.praefix.${a}`, `Kürzel ${ART[a]}`, n.praefix[a])).join('')}
+    ${['angebot', 'auftrag', 'rechnung', 'spende'].map(a => f(`nummern.zaehler.${a}.naechste`, `Nächste Nr. ${ART[a]}`, n.zaehler[a].naechste)).join('')}
     ${f('nummern.stellen', 'Stellen der laufenden Nummer', n.stellen)}${f('nummern.startNeuesJahr', 'Startnummer im neuen Jahr', n.startNeuesJahr)}<div></div>
     <div class="span2 small muted" style="align-self:end">Jede Belegart hat eine eigene, lückenlose Folge. Nächstes Angebot: <b>${esc(previewNumber('angebot'))}</b> · Auftrag: <b>${esc(previewNumber('auftrag'))}</b> · Rechnung: <b>${esc(previewNumber('rechnung'))}</b></div>
   </div>
@@ -447,6 +449,7 @@ function viewSettings() {
     <div><label>Hinweise Rechnung</label><textarea data-s="texte.rechnung">${esc(t.rechnung)}</textarea></div>
     <div><label>Hinweise Auftragsbestätigung</label><textarea data-s="texte.auftrag">${esc(t.auftrag)}</textarea></div>
     <div><label>Hinweise Angebot</label><textarea data-s="texte.angebot">${esc(t.angebot)}</textarea></div>
+    <div><label>Text Sachspende</label><textarea data-s="texte.spende">${esc(t.spende)}</textarea></div>
     <div><label>Standardgrund bei 0 % USt.</label><textarea data-s="texte.steuerhinweis">${esc(t.steuerhinweis)}</textarea></div>
   </div>
   <h2>Datensicherung</h2><div class="card bar" style="margin:0">
@@ -591,7 +594,7 @@ async function comboPick(type, id, text) {
     setKunde(kundeById(id));
   } else {
     const a = id !== '__free' && DB.data.artikel.find(x => x.id === id);
-    CUR.positionen.push(a ? { artikelId: a.id, name: a.name, beschreibung: a.beschreibung || '', menge: 1, einheit: a.einheit, preis: a.vk, ek: a.ek, rabatt: a.rabatt || 0, steuer: a.steuer }
+    CUR.positionen.push(a ? { artikelId: a.id, name: a.name, beschreibung: a.beschreibung || '', menge: 1, einheit: a.einheit, preis: CUR.art === 'spende' && num(a.ek) ? a.ek : a.vk, ek: a.ek, rabatt: a.rabatt || 0, steuer: a.steuer }
       : { artikelId: null, name: text, beschreibung: '', menge: 1, einheit: 'Stk.', preis: 0, ek: 0, rabatt: 0, steuer: 19 });
     await save(); route();
     const rows = document.querySelectorAll('#positions .pos'); rows[rows.length - 1]?.querySelector('[data-p="menge"]')?.select();
