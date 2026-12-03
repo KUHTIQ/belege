@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.7.0';
+const APPVERSION = '1.8.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -75,7 +75,7 @@ function defaultData() {
         steuerhinweis: 'Steuerfreie innergemeinschaftliche Lieferung gem. § 4 Nr. 1b UStG.'
       },
       kundennrNaechste: 1001,
-      mail: { absender: '', clientId: '', signatur: 'KUHTIQ GmbH · Im Anger 10 · 65529 Waldems\nGeschäftsführer: Kai Humm · Amtsgericht Wiesbaden · HRB34493 · USt-IdNr. DE363 569 255', vorlagen: [
+      mail: { absender: 'admin@kuhtiq.de', von: 'vertrieb@kuhtiq.de', clientId: '', signatur: 'KUHTIQ GmbH · Im Anger 10 · 65529 Waldems\nGeschäftsführer: Kai Humm · Amtsgericht Wiesbaden · HRB34493 · USt-IdNr. DE363 569 255', vorlagen: [
         { id: 'v1', name: 'Angebot', art: 'angebot', betreff: 'Ihr Angebot {nummer} von der {firma}', text: '{anrede}\n\nvielen Dank für Ihre Anfrage. Anbei erhalten Sie unser Angebot {nummer} vom {datum} über {betrag} (brutto). Das Angebot ist gültig bis {gueltig}.\n\nFür Rückfragen stehe ich Ihnen gerne zur Verfügung. Wir freuen uns auf Ihren Auftrag.' },
         { id: 'v2', name: 'Angebot nachfassen', art: 'angebot', betreff: 'Nachfrage zu unserem Angebot {nummer}', text: '{anrede}\n\nvor einigen Tagen haben wir Ihnen unser Angebot {nummer} über {betrag} gesendet. Haben Sie noch Fragen dazu? Das Angebot gilt noch bis {gueltig}. Zur Sicherheit finden Sie es noch einmal im Anhang.' },
         { id: 'v3', name: 'Auftragsbestätigung', art: 'auftrag', betreff: 'Auftragsbestätigung {nummer}', text: '{anrede}\n\nvielen Dank für Ihren Auftrag. Anbei erhalten Sie unsere Auftragsbestätigung {nummer} vom {datum} über {betrag}. Bitte prüfen Sie die Angaben und melden Sie sich, falls etwas nicht stimmt.' },
@@ -94,7 +94,7 @@ function defaultData() {
     belege: []
   };
 }
-function migrate(d) { const def = defaultData(); d.settings = Object.assign({}, def.settings, d.settings || {}); for (const k of ['firma', 'nummern', 'texte']) d.settings[k] = Object.assign({}, def.settings[k], d.settings[k] || {}); d.settings.texte.rechnung = String(d.settings.texte.rechnung || '').replace(/\nZahlungsbedingungen: Sofort fällig, ohne Abzug\./, ''); if (typeof d.settings.nummern.praefix !== 'object') d.settings.nummern = def.settings.nummern; d.settings.nummern.praefix.spende ||= 'SP'; d.settings.nummern.zaehler.spende ||= { jahr: 2026, naechste: 1 }; d.kunden ||= []; d.artikel ||= []; d.belege ||= []; return d; }
+function migrate(d) { const def = defaultData(); d.settings = Object.assign({}, def.settings, d.settings || {}); for (const k of ['firma', 'nummern', 'texte']) d.settings[k] = Object.assign({}, def.settings[k], d.settings[k] || {}); d.settings.texte.rechnung = String(d.settings.texte.rechnung || '').replace(/\nZahlungsbedingungen: Sofort fällig, ohne Abzug\./, ''); if (typeof d.settings.nummern.praefix !== 'object') d.settings.nummern = def.settings.nummern; d.settings.nummern.praefix.spende ||= 'SP'; d.settings.nummern.zaehler.spende ||= { jahr: 2026, naechste: 1 }; if (d.settings.mail) { d.settings.mail.absender ||= 'admin@kuhtiq.de'; if (d.settings.mail.von === undefined) d.settings.mail.von = 'vertrieb@kuhtiq.de'; } d.kunden ||= []; d.artikel ||= []; d.belege ||= []; return d; }
 
 const DB = { data: null };
 const S = () => DB.data.settings;
@@ -585,7 +585,7 @@ function mailForm(b) {
   <div class="span2"><label>Vorlage</label><select name="vorlage" data-act="vorlage">${opts}</select></div>
   <div class="span2"><label>Betreff</label><input name="betreff" value="${esc(platzhalter(v.betreff, b))}"></div>
   <div class="span2"><label>Text</label><textarea name="text" style="min-height:220px">${esc(platzhalter(v.text, b) + '\n\nMit freundlichen Grüßen\n' + S().firma.gf + '\n\n' + (S().mail.signatur || ''))}</textarea></div>
-  <div class="span2 small muted">📎 ${esc(pdfName(b))} wird angehängt. Versand über Ihr Gmail-Konto${S().mail.absender ? ' (' + esc(S().mail.absender) + ')' : ''}, die Mail erscheint danach in Gmail unter „Gesendet“.</div></form>
+  <div class="span2 small muted">📎 ${esc(pdfName(b))} wird angehängt. Absender: ${esc(S().mail.von || S().mail.absender || 'Ihr Gmail-Konto')}, die Mail erscheint danach in Gmail unter „Gesendet“.</div></form>
   <div class="actions"><button class="btn" data-m="close">Abbrechen</button><button class="btn ${S().mail.clientId || GMAIL_CLIENT_ID ? '' : 'pri'}" data-m="gmail">In Gmail öffnen</button>${S().mail.clientId || GMAIL_CLIENT_ID ? '<button class="btn pri" data-m="ok">Jetzt senden</button>' : ''}</div>`,
     async act => {
       const fd = Object.fromEntries(new FormData($('#mf')));
@@ -605,7 +605,7 @@ function mailForm(b) {
       toast('Wird gesendet …');
       try {
         const pdf = new Uint8Array(await (await pdfBlob(b)).arrayBuffer()), fn = pdfName(b), bd = 'kq' + uid();
-        const mime = [`To: ${fd.an.trim()}`, fd.cc.trim() ? `Cc: ${fd.cc.trim()}` : null, `Subject: ${mimeHdr(fd.betreff)}`, 'MIME-Version: 1.0', `Content-Type: multipart/mixed; boundary="${bd}"`, '',
+        const mime = [S().mail.von ? `From: ${S().mail.von}` : null, `To: ${fd.an.trim()}`, fd.cc.trim() ? `Cc: ${fd.cc.trim()}` : null, `Subject: ${mimeHdr(fd.betreff)}`, 'MIME-Version: 1.0', `Content-Type: multipart/mixed; boundary="${bd}"`, '',
           `--${bd}`, 'Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', wrap76(utf8B64(fd.text)),
           `--${bd}`, `Content-Type: application/pdf; name="${mimeHdr(fn)}"`, `Content-Disposition: attachment; filename="${mimeHdr(fn)}"`, 'Content-Transfer-Encoding: base64', '', wrap76(bytesB64(pdf)), `--${bd}--`, ''].filter(x => x !== null).join('\r\n');
         const raw = btoa(mime).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -642,7 +642,8 @@ function vorlageForm(v) {
 function mailSettingsHtml() {
   const m = S().mail;
   return `<h2>E-Mail-Versand (Gmail)</h2><div class="card grid g2">
-    <div><label>Absender-Adresse (Ihr Google-Workspace-Konto)</label><input data-s="mail.absender" value="${esc(m.absender)}" placeholder="info@kuhtiq.de"></div>
+    <div><label>Google-Konto (Anmeldung)</label><input data-s="mail.absender" value="${esc(m.absender)}" placeholder="admin@kuhtiq.de"></div>
+    <div><label>Versenden als (Von-Adresse)</label><input data-s="mail.von" value="${esc(m.von)}" placeholder="vertrieb@kuhtiq.de"></div>
     <div><label>Google-Client-ID (wird bei der Einrichtung eingetragen)</label><input data-s="mail.clientId" value="${esc(m.clientId)}" placeholder="${GMAIL_CLIENT_ID ? 'voreingestellt' : '…apps.googleusercontent.com'}"></div>
     <div class="span2"><label>Signatur unter jeder E-Mail</label><textarea data-s="mail.signatur" style="min-height:90px">${esc(m.signatur)}</textarea></div>
     <div class="span2"><label>Vorlagen</label>${(m.vorlagen || []).map(v => `<div class="zrow" style="border-bottom:1px solid var(--line)"><span><b>${esc(v.name)}</b> <span class="small muted">· ${esc(v.betreff)}</span></span><button class="btn sm" data-act="vorlage-edit" data-id="${v.id}">Bearbeiten</button></div>`).join('')}
