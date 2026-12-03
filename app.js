@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.1.0';
+const APPVERSION = '1.2.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -20,7 +20,7 @@ const ARTPL = { angebot: 'Angebote', auftrag: 'Aufträge', rechnung: 'Rechnungen
 const PREFIX = { angebot: 'AN-', auftrag: 'AB-', rechnung: '', storno: 'ST-' };
 const STATUS = { entwurf: 'Entwurf', offen: 'Offen', angenommen: 'Angenommen', abgelehnt: 'Abgelehnt', abgerechnet: 'Abgerechnet', bezahlt: 'Bezahlt', storniert: 'Storniert' };
 
-const EINHEITEN = ['Stk.', 'pauschal', 'Std.', 'Min.', 'Tag', 'Woche', 'Monat', 'Jahr', 'm', 'lfm', 'm²', 'm³', 'km', 'g', 'kg', 't', 'l', 'Paar', 'Satz', 'Set', 'Paket', 'Karton', 'Palette', 'Rolle', 'Flasche'];
+const EINHEITEN = ['Stk.', 'pauschal', 'Std.', 'm', 'lfm', 'm²', 'm³', 'km', 'Paar', 'Satz', 'Set', 'Paket', 'Karton', 'Palette', 'Rolle', 'Flasche'];
 const unitOptions = cur => (cur && !EINHEITEN.includes(cur) ? [cur, ...EINHEITEN] : EINHEITEN).map(u => `<option ${u === (cur || 'Stk.') ? 'selected' : ''}>${esc(u)}</option>`).join('');
 const ZAHLUNG = {
   sofort: { label: 'Sofort fällig, ohne Abzug' },
@@ -63,7 +63,7 @@ function defaultData() {
         registergericht: 'Amtsgericht Wiesbaden', hrb: 'HRB34493', ustid: 'DE363 569 255', steuernr: '',
         bank: 'Kreissparkasse Limburg', iban: 'DE54 5115 0018 0090 9780 24', bic: '', kontoinhaber: 'Kai Uwe Humm'
       },
-      nummern: { praefix: 'RP', modus: 'vorgang', startNeuesJahr: 1, zaehler: { vorgang: { jahr: 2026, naechste: 101 }, rechnung: { jahr: 2026, naechste: 1 } } },
+      nummern: { praefix: { angebot: 'AN', auftrag: 'AB', rechnung: 'RE' }, stellen: 4, startNeuesJahr: 1, zaehler: { angebot: { jahr: 2026, naechste: 1 }, auftrag: { jahr: 2026, naechste: 1 }, rechnung: { jahr: 2026, naechste: 1 } } },
       texte: {
         rabattBezeichnung: 'Sonderrabatt', angebotGueltigTage: 14,
         angebot: '',
@@ -81,7 +81,7 @@ function defaultData() {
     belege: []
   };
 }
-function migrate(d) { const def = defaultData(); d.settings = Object.assign({}, def.settings, d.settings || {}); for (const k of ['firma', 'nummern', 'texte']) d.settings[k] = Object.assign({}, def.settings[k], d.settings[k] || {}); d.settings.texte.rechnung = String(d.settings.texte.rechnung || '').replace(/\nZahlungsbedingungen: Sofort fällig, ohne Abzug\./, ''); d.kunden ||= []; d.artikel ||= []; d.belege ||= []; return d; }
+function migrate(d) { const def = defaultData(); d.settings = Object.assign({}, def.settings, d.settings || {}); for (const k of ['firma', 'nummern', 'texte']) d.settings[k] = Object.assign({}, def.settings[k], d.settings[k] || {}); d.settings.texte.rechnung = String(d.settings.texte.rechnung || '').replace(/\nZahlungsbedingungen: Sofort fällig, ohne Abzug\./, ''); if (typeof d.settings.nummern.praefix !== 'object') d.settings.nummern = def.settings.nummern; d.kunden ||= []; d.artikel ||= []; d.belege ||= []; return d; }
 
 const DB = { data: null };
 const S = () => DB.data.settings;
@@ -176,26 +176,22 @@ function kundeAddress(k) {
 const addressLines = b => b.adresse ? b.adresse : kundeAddress(kundeById(b.kundeId));
 
 // ---------- Nummern ----------
-function takeNumber(key, datum) {
-  const n = S().nummern, c = n.zaehler[key], y = +datum.slice(0, 4);
+const NKEY = art => art === 'storno' ? 'rechnung' : art;
+function fmtNr(art, y, z) { const n = S().nummern; return `${n.praefix[NKEY(art)]}-${y}-${String(z).padStart(num(n.stellen) || 4, '0')}`; }
+function takeNumber(art, datum) {
+  const n = S().nummern, c = n.zaehler[NKEY(art)], y = +datum.slice(0, 4);
   if (y > c.jahr) { c.jahr = y; c.naechste = num(n.startNeuesJahr) || 1; }
-  const v = `${n.praefix} ${y}-${String(c.naechste).padStart(3, '0')}`; c.naechste++; return v;
+  return fmtNr(art, y, c.naechste++);
 }
 function previewNumber(art) {
-  const n = S().nummern;
-  const key = n.modus === 'separat' && art === 'rechnung' ? 'rechnung' : 'vorgang';
-  const c = n.zaehler[key], y = new Date().getFullYear();
-  const z = y > c.jahr ? (num(n.startNeuesJahr) || 1) : c.naechste;
-  return PREFIX[art] + `${n.praefix} ${y}-${String(z).padStart(3, '0')}`;
+  const n = S().nummern, c = n.zaehler[NKEY(art)], y = new Date().getFullYear();
+  return fmtNr(art, y, y > c.jahr ? (num(n.startNeuesJahr) || 1) : c.naechste);
 }
 function assignNumber(b) {
-  const n = S().nummern;
-  if (b.art === 'storno') { b.nummer = n.modus === 'separat' ? takeNumber('rechnung', b.datum) : 'ST-' + b.vorgangRechnung; }
-  else if (b.art === 'rechnung' && n.modus === 'separat') { if (!b.vorgang) b.vorgang = takeNumber('vorgang', b.datum); b.nummer = takeNumber('rechnung', b.datum); }
-  else { if (!b.vorgang) b.vorgang = takeNumber('vorgang', b.datum); b.nummer = PREFIX[b.art] + b.vorgang; }
+  b.nummer = takeNumber(b.art, b.datum);
   if (DB.data.belege.some(x => x !== b && x.nummer === b.nummer)) throw new Error(`Die Nummer ${b.nummer} ist schon vergeben. Bitte unter Einstellungen den Zähler prüfen.`);
 }
-const shortNr = b => (b.art === 'angebot' || b.art === 'auftrag') && b.vorgang ? b.vorgang : b.nummer;
+const shortNr = b => b.nummer;
 
 // ---------- Belege ----------
 function newBeleg(art, src) {
@@ -276,7 +272,7 @@ function viewEditor(b) {
   }
   const links = [src && `aus ${ART[src.art]} <a href="#/beleg/${src.id}">${esc(src.nummer || 'Entwurf')}</a>`, ...kinder.map(x => `→ ${ART[x.art]} <a href="#/beleg/${x.id}">${esc(x.nummer || 'Entwurf')}</a>`)].filter(Boolean);
   return `<div class="bar"><a class="btn sm" href="#/belege/${b.art === 'storno' ? 'rechnung' : b.art}">← ${ARTPL[b.art === 'storno' ? 'rechnung' : b.art]}</a><span class="grow"></span>${links.length ? `<span class="small muted">${links.join(' · ')}</span>` : ''}</div>
-  <h1>${ART[b.art]} ${b.nummer ? esc(b.nummer) : `<span class="muted" style="font-weight:400">Entwurf – wird ${esc(b.vorgang ? PREFIX[b.art] + b.vorgang : previewNumber(b.art))}</span>`} <span class="chip ${b.status}">${STATUS[b.status]}</span></h1>
+  <h1>${ART[b.art]} ${b.nummer ? esc(b.nummer) : `<span class="muted" style="font-weight:400">Entwurf – wird ${esc(previewNumber(b.art))}</span>`} <span class="chip ${b.status}">${STATUS[b.status]}</span></h1>
   ${banner}
   <div class="ed"><div>
     <div class="card grid g2">
@@ -436,13 +432,10 @@ function viewSettings() {
     ${f('firma.kontoinhaber', 'Kontoinhaber', F.kontoinhaber)}
   </div>
   <h2>Nummernkreise</h2><div class="card grid g3">
-    ${f('nummern.praefix', 'Kürzel', n.praefix)}
-    <div class="span2"><label>Rechnungsnummer</label><select data-s="nummern.modus">
-      <option value="vorgang" ${n.modus === 'vorgang' ? 'selected' : ''}>passend zum Vorgang (AN-RP 2026-101 → AB-RP 2026-101 → RP 2026-101)</option>
-      <option value="separat" ${n.modus === 'separat' ? 'selected' : ''}>eigene lückenlose Rechnungsfolge</option></select></div>
-    ${f('nummern.zaehler.vorgang.naechste', 'Nächste Vorgangsnummer', n.zaehler.vorgang.naechste)}${f('nummern.zaehler.vorgang.jahr', 'Jahr des Zählers', n.zaehler.vorgang.jahr)}${f('nummern.startNeuesJahr', 'Startnummer im neuen Jahr', n.startNeuesJahr)}
-    ${n.modus === 'separat' ? f('nummern.zaehler.rechnung.naechste', 'Nächste Rechnungsnummer', n.zaehler.rechnung.naechste) + f('nummern.zaehler.rechnung.jahr', 'Jahr Rechnungszähler', n.zaehler.rechnung.jahr) : ''}
-    <div class="span2 small muted" style="align-self:end">Nächstes Angebot wird: <b>${esc(previewNumber('angebot'))}</b>, nächste neue Rechnung: <b>${esc(previewNumber('rechnung'))}</b></div>
+    ${['angebot', 'auftrag', 'rechnung'].map(a => f(`nummern.praefix.${a}`, `Kürzel ${ART[a]}`, n.praefix[a])).join('')}
+    ${['angebot', 'auftrag', 'rechnung'].map(a => f(`nummern.zaehler.${a}.naechste`, `Nächste Nr. ${ART[a]}`, n.zaehler[a].naechste)).join('')}
+    ${f('nummern.stellen', 'Stellen der laufenden Nummer', n.stellen)}${f('nummern.startNeuesJahr', 'Startnummer im neuen Jahr', n.startNeuesJahr)}<div></div>
+    <div class="span2 small muted" style="align-self:end">Jede Belegart hat eine eigene, lückenlose Folge. Nächstes Angebot: <b>${esc(previewNumber('angebot'))}</b> · Auftrag: <b>${esc(previewNumber('auftrag'))}</b> · Rechnung: <b>${esc(previewNumber('rechnung'))}</b></div>
   </div>
   <h2>Standardtexte</h2><div class="card grid g2">
     ${f('texte.rabattBezeichnung', 'Bezeichnung für Rabatte', t.rabattBezeichnung)}${f('texte.angebotGueltigTage', 'Angebote gültig (Tage)', t.angebotGueltigTage)}
@@ -587,8 +580,8 @@ async function finalize(b) {
   if (b.positionen.some(p => !String(p.name).trim())) probs.push('Eine Position hat keine Bezeichnung.');
   const c = calc(b); if (c.groups.some(g => g.rate === 0) && !String(b.steuerhinweis).trim()) probs.push('Bei 0 % USt. muss der Grund angegeben werden.');
   if (probs.length) return toast(probs.join(' '), true);
-  const what = b.vorgang ? PREFIX[b.art] + b.vorgang : previewNumber(b.art);
-  if (!confirm(`${ART[b.art]} abschließen?\n\nDie Nummer wird vergeben (voraussichtlich ${S().nummern.modus === 'separat' && b.art === 'rechnung' ? 'nächste Rechnungsnummer' : what}) und der Beleg kann danach nicht mehr geändert werden.`)) return;
+  const what = previewNumber(b.art);
+  if (!confirm(`${ART[b.art]} abschließen?\n\nDie Nummer wird vergeben (voraussichtlich ${what}) und der Beleg kann danach nicht mehr geändert werden.`)) return;
   b.adresse = kundeAddress(kundeById(b.kundeId));
   if (b.art === 'rechnung' && !b.leistungsdatum) b.leistungsdatum = b.datum;
   assignNumber(b);

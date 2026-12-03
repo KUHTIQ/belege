@@ -155,7 +155,7 @@
       if (b.art === 'rechnung' && c.brutto > 0 && (!ctx.zeigeBank || ctx.zeigeBank(b))) {
         txt.push('', 'Bankverbindung', `Kontoinhaber: ${F.kontoinhaber}`, F.bank, `IBAN: ${F.iban}`);
         if (F.bic) txt.push(`BIC: ${F.bic}`);
-        txt.push(`Verwendungszweck: RE-${nr}`);
+        txt.push(`Verwendungszweck: ${nr}`);
       }
     }
     font('normal', 9.5);
