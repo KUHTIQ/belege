@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.8.0';
+const APPVERSION = '1.9.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -544,7 +544,7 @@ function exportCsv() {
 }
 
 // ---------- E-Mail (Gmail) ----------
-const GMAIL_CLIENT_ID = '';
+const GMAIL_CLIENT_ID = '750699080361-3fhgiqqc0jub0beoh6tcrictp90r1gfb.apps.googleusercontent.com';
 const bytesB64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
 const utf8B64 = s => bytesB64(new TextEncoder().encode(s));
 const mimeHdr = s => /^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${utf8B64(s)}?=`;
