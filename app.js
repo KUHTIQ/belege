@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.9.0';
+const APPVERSION = '1.10.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -569,11 +569,26 @@ function tokenHolen() {
     if (GTOKEN && GTOKEN.exp > Date.now() + 60000) return res(GTOKEN.token);
     const id = S().mail.clientId || GMAIL_CLIENT_ID;
     if (!id) return rej(new Error('Der Gmail-Versand ist noch nicht eingerichtet (Einstellungen › E-Mail).'));
-    GCLIENT = google.accounts.oauth2.initTokenClient({ client_id: id, scope: 'https://www.googleapis.com/auth/gmail.send', login_hint: S().mail.absender || undefined,
+    GCLIENT = google.accounts.oauth2.initTokenClient({ client_id: id, scope: 'https://www.googleapis.com/auth/gmail.send' + (sigGmail() ? ' https://www.googleapis.com/auth/gmail.settings.basic' : ''), login_hint: S().mail.absender || undefined,
       callback: r => r.error ? rej(new Error('Google-Anmeldung abgebrochen: ' + r.error)) : (GTOKEN = { token: r.access_token, exp: Date.now() + (r.expires_in || 3600) * 1000 }, res(r.access_token)),
       error_callback: e => rej(new Error('Google-Anmeldung abgebrochen' + (e && e.type ? ' (' + e.type + ')' : '') + '.')) });
     GCLIENT.requestAccessToken({ prompt: '' });
   });
+}
+function sigGmail() { return (S().mail.sigQuelle || 'gmail') === 'gmail'; }
+function mailText(v, b) { return platzhalter(v.text, b) + (sigGmail() ? '\n\nMit freundlichen Grüßen' : '\n\nMit freundlichen Grüßen\n' + S().firma.gf + '\n\n' + (S().mail.signatur || '')); }
+function htmlZuText(h) { const d = document.createElement('div'); d.innerHTML = h.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(div|p|tr|li)>/gi, '\n'); return (d.textContent || '').replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trim(); }
+let GSIG = null;
+async function gmailSignatur(token) {
+  if (!sigGmail()) return '';
+  if (GSIG !== null) return GSIG;
+  const von = S().mail.von || S().mail.absender || 'me';
+  try {
+    const r = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs/' + encodeURIComponent(von), { headers: { Authorization: 'Bearer ' + token } });
+    if (r.status === 403 || r.status === 401) { GTOKEN = null; throw new Error('keine Berechtigung'); }
+    GSIG = r.ok ? ((await r.json()).signature || '') : '';
+  } catch (e) { GSIG = null; toast('Gmail-Signatur konnte nicht gelesen werden, Mail geht ohne Signatur.', true); return ''; }
+  return GSIG;
 }
 function mailForm(b) {
   const k = kundeById(b.kundeId), vl = vorlagenFuer(b), v = vl[0] || { betreff: '{nummer}', text: '{anrede}\n\n' };
@@ -584,7 +599,7 @@ function mailForm(b) {
   <div><label>Kopie an (optional)</label><input type="email" name="cc"></div>
   <div class="span2"><label>Vorlage</label><select name="vorlage" data-act="vorlage">${opts}</select></div>
   <div class="span2"><label>Betreff</label><input name="betreff" value="${esc(platzhalter(v.betreff, b))}"></div>
-  <div class="span2"><label>Text</label><textarea name="text" style="min-height:220px">${esc(platzhalter(v.text, b) + '\n\nMit freundlichen Grüßen\n' + S().firma.gf + '\n\n' + (S().mail.signatur || ''))}</textarea></div>
+  <div class="span2"><label>Text</label><textarea name="text" style="min-height:220px">${esc(mailText(v, b))}</textarea>${sigGmail() ? `<div class="small muted" style="margin-top:4px">✒ Ihre Gmail-Signatur von ${esc(S().mail.von || S().mail.absender)} wird beim Senden automatisch darunter gesetzt.</div>` : ''}</div>
   <div class="span2 small muted">📎 ${esc(pdfName(b))} wird angehängt. Absender: ${esc(S().mail.von || S().mail.absender || 'Ihr Gmail-Konto')}, die Mail erscheint danach in Gmail unter „Gesendet“.</div></form>
   <div class="actions"><button class="btn" data-m="close">Abbrechen</button><button class="btn ${S().mail.clientId || GMAIL_CLIENT_ID ? '' : 'pri'}" data-m="gmail">In Gmail öffnen</button>${S().mail.clientId || GMAIL_CLIENT_ID ? '<button class="btn pri" data-m="ok">Jetzt senden</button>' : ''}</div>`,
     async act => {
@@ -604,9 +619,14 @@ function mailForm(b) {
       try { await gisLaden(); token = await tokenHolen(); } catch (e) { return toast(e.message, true); }
       toast('Wird gesendet …');
       try {
+        const sig = await gmailSignatur(token), ba = 'ka' + uid();
+        const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222">${esc(fd.text).replace(/\r?\n/g, '<br>')}</div>` + (sig ? `<br><div>${sig}</div>` : '');
+        const plain = fd.text + (sig ? '\n\n' + htmlZuText(sig) : '');
         const pdf = new Uint8Array(await (await pdfBlob(b)).arrayBuffer()), fn = pdfName(b), bd = 'kq' + uid();
         const mime = [S().mail.von ? `From: ${S().mail.von}` : null, `To: ${fd.an.trim()}`, fd.cc.trim() ? `Cc: ${fd.cc.trim()}` : null, `Subject: ${mimeHdr(fd.betreff)}`, 'MIME-Version: 1.0', `Content-Type: multipart/mixed; boundary="${bd}"`, '',
-          `--${bd}`, 'Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', wrap76(utf8B64(fd.text)),
+          `--${bd}`, `Content-Type: multipart/alternative; boundary="${ba}"`, '',
+          `--${ba}`, 'Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', wrap76(utf8B64(plain)),
+          `--${ba}`, 'Content-Type: text/html; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', wrap76(utf8B64('<html><body>' + html + '</body></html>')), `--${ba}--`, '',
           `--${bd}`, `Content-Type: application/pdf; name="${mimeHdr(fn)}"`, `Content-Disposition: attachment; filename="${mimeHdr(fn)}"`, 'Content-Transfer-Encoding: base64', '', wrap76(bytesB64(pdf)), `--${bd}--`, ''].filter(x => x !== null).join('\r\n');
         const raw = btoa(mime).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
         const r = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ raw }) });
@@ -645,7 +665,9 @@ function mailSettingsHtml() {
     <div><label>Google-Konto (Anmeldung)</label><input data-s="mail.absender" value="${esc(m.absender)}" placeholder="admin@kuhtiq.de"></div>
     <div><label>Versenden als (Von-Adresse)</label><input data-s="mail.von" value="${esc(m.von)}" placeholder="vertrieb@kuhtiq.de"></div>
     <div><label>Google-Client-ID (wird bei der Einrichtung eingetragen)</label><input data-s="mail.clientId" value="${esc(m.clientId)}" placeholder="${GMAIL_CLIENT_ID ? 'voreingestellt' : '…apps.googleusercontent.com'}"></div>
-    <div class="span2"><label>Signatur unter jeder E-Mail</label><textarea data-s="mail.signatur" style="min-height:90px">${esc(m.signatur)}</textarea></div>
+    <div class="span2"><label>Signatur</label><select data-s="mail.sigQuelle"><option value="gmail" ${(m.sigQuelle || 'gmail') === 'gmail' ? 'selected' : ''}>Gmail-Signatur der Von-Adresse übernehmen (empfohlen)</option><option value="eigen" ${m.sigQuelle === 'eigen' ? 'selected' : ''}>Eigene Signatur (Feld unten)</option></select>
+      <div class="small muted" style="margin-top:4px">Bei „Gmail“ wird die Signatur genommen, die in Gmail für die Von-Adresse hinterlegt ist, inkl. Logo und Formatierung. Änderungen machen Sie nur noch in Gmail.</div></div>
+    <div class="span2"><label>Eigene Signatur (nur wenn oben „Eigene“ gewählt)</label><textarea data-s="mail.signatur" style="min-height:90px">${esc(m.signatur)}</textarea></div>
     <div class="span2"><label>Vorlagen</label>${(m.vorlagen || []).map(v => `<div class="zrow" style="border-bottom:1px solid var(--line)"><span><b>${esc(v.name)}</b> <span class="small muted">· ${esc(v.betreff)}</span></span><button class="btn sm" data-act="vorlage-edit" data-id="${v.id}">Bearbeiten</button></div>`).join('')}
     <button class="btn" style="margin-top:10px" data-act="vorlage-new">+ Neue Vorlage</button></div>
   </div>`;
@@ -743,7 +765,7 @@ document.addEventListener('change', async e => {
   }
   if (el.dataset.act === 'import') return importFile(el.files[0]);
   if (el.dataset.act === 'uj') { UJ = el.value; return route(); }
-  if (el.dataset.act === 'vorlage' && CUR) { const v = S().mail.vorlagen.find(x => x.id === el.value); if (v) { const f = $('#mf'); f.betreff.value = platzhalter(v.betreff, CUR); f.text.value = platzhalter(v.text, CUR) + '\n\nMit freundlichen Grüßen\n' + S().firma.gf + '\n\n' + (S().mail.signatur || ''); } return; }
+  if (el.dataset.act === 'vorlage' && CUR) { const v = S().mail.vorlagen.find(x => x.id === el.value); if (v) { const f = $('#mf'); f.betreff.value = platzhalter(v.betreff, CUR); f.text.value = mailText(v, CUR); } return; }
   if (CUR && CUR.status === 'entwurf' && (el.dataset.p === 'steuer' || el.dataset.f === 'datum' || el.dataset.f === 'zahlung')) { if (el.dataset.f === 'datum' && CUR.art === 'angebot') CUR.gueltigBis = addDays(el.value, num(S().texte.angebotGueltigTage) || 14); await save(); route(); }
   else if (CUR && el.closest?.('.pos,.tot')) { const ae = document.activeElement; await save(); if (!ae || !ae.closest('.pos,.tot')) route(); }
 });
