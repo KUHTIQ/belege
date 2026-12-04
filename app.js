@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.18.1';
+const APPVERSION = '1.18.2';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -185,7 +185,7 @@ function doPost(e) {
   const lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
     try { triggerPruefen(); } catch (x) { }
-    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 5 });
+    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 6 });
     if (r.cmd === 'get') { const f = datei(r.pfad); return aus({ ok: true, data: f ? f.getBlob().getDataAsString('UTF-8') : null, ver: ver(r.pfad) }); }
     if (r.cmd === 'put') {
       if (r.ver !== undefined && r.ver !== ver(r.pfad)) return aus({ ok: false, konflikt: true });
@@ -202,6 +202,7 @@ function doPost(e) {
     if (r.cmd === 'zahlungSetzen') return aus({ ok: true, eintrag: zahlungSetzen(r), liste: register() });
     if (r.cmd === 'eingangAnalyse') { const l = register(), e2 = l.find(x => x.id === r.id); if (!e2) throw new Error('Beleg nicht gefunden'); analysieren(e2, true); registerSpeichern(l); return aus({ ok: true, eintrag: e2, liste: l }); }
     if (r.cmd === 'zahlEinstellungen') { const P = PropertiesService.getScriptProperties(); if (r.zahltag !== undefined) P.setProperty('zahltag', String(r.zahltag)); if (r.kalender !== undefined) P.setProperty('kalender', r.kalender ? '1' : '0'); if (r.zahlmail !== undefined) P.setProperty('zahlmail', r.zahlmail ? '1' : '0'); if (r.jetzt) taeglich(); return aus({ ok: true, zahltag: zahltag() }); }
+    if (r.cmd === 'lieferantenKorrigieren') return aus({ ok: true, geaendert: lieferantenKorrigieren(), liste: register() });
     if (r.cmd === 'lieferantenAnalyse') return aus({ ok: true, liste: lieferantenAnalyse() });
     return aus({ ok: false, err: 'Unbekannter Befehl' });
   } catch (x) {
@@ -277,7 +278,7 @@ function sammelnIntern(melden) {
       if (bekannt.has(m.getId()) || m.getDate() < new Date(abDatum())) continue;
       const anAdr = (m.getTo() + ',' + m.getCc()).toLowerCase(), pf = POSTFAECHER.find(p => anAdr.includes(p + '@' + DOMAIN));
       if (!pf || (pf !== POSTFAECHER[0] && m.getFrom().toLowerCase().includes('@' + DOMAIN))) continue;
-      const von = m.getFrom(), lief = lieferant(von), dat = Utilities.formatDate(m.getDate(), tz, 'yyyy-MM-dd');
+      const von = m.getFrom(), lief = (eigen(von) && lieferantWeitergeleitet(m.getPlainBody())) || lieferant(von), dat = Utilities.formatDate(m.getDate(), tz, 'yyyy-MM-dd');
       let atts = m.getAttachments({ includeInlineImages: false }).filter(a => /pdf|xml/i.test(a.getContentType()) || /\.(pdf|xml)$/i.test(a.getName()) || (/image\/(jpe?g|png)/i.test(a.getContentType()) && a.getSize() > 30000));
       let blobs = atts.map(a => a.copyBlob().setName(a.getName()));
       if (!blobs.length) blobs = [Utilities.newBlob('<html><head><meta charset="utf-8"></head><body><p style="font:12px Arial;color:#555">Von: ' + esc(von) + '<br>An: ' + esc(m.getTo()) + '<br>Datum: ' + m.getDate() + '<br>Betreff: ' + esc(m.getSubject()) + '</p><hr>' + m.getBody() + '</body></html>', 'text/html', 'mail.html').getAs('application/pdf').setName('E-Mail ' + m.getSubject() + '.pdf')];
@@ -334,7 +335,39 @@ function lieferant(von) {
   const m = von.match(/^\s*"?([^"<]+?)"?\s*</), n = m ? m[1].trim() : '';
   const dom = (von.match(/@([^>\s]+)/) || [])[1] || '';
   const teil = dom.split('.').slice(-2, -1)[0] || dom;
-  return sauber(n && !/no.?reply|rechnung|invoice|billing|support|service/i.test(n) ? n : teil.charAt(0).toUpperCase() + teil.slice(1)).slice(0, 40) || 'Unbekannt';
+  return sauber(n && !/no.?reply|rechnung|invoice|billing|support|service|buchhaltung|accounting|finanz|team|info|kontakt|office|mail|kundenservice|vertrieb|sales/i.test(n) ? n : teil.charAt(0).toUpperCase() + teil.slice(1)).slice(0, 40) || 'Unbekannt';
+}
+// Weiterleitungen von der eigenen Domain: echten Lieferanten ermitteln (Originalabsender, sonst aus dem PDF).
+function eigen(von) { return String(von || '').toLowerCase().includes('@' + DOMAIN); }
+function lieferantWeitergeleitet(body) {
+  const re = /^[ \t>*]*(?:von|from|absender)\s*:\s*\**\s*(.+)$/gim; let m;
+  while ((m = re.exec(String(body || '')))) { const v = m[1].replace(/\*/g, '').trim(); if (/@/.test(v) && !eigen(v)) return lieferant(v); }
+  return '';
+}
+function lieferantAusPdf(t) {
+  t = String(t || ''); if (!t) return '';
+  const frei = /^(gmail|googlemail|outlook|hotmail|gmx|web|t-online|yahoo|icloud|paypal|google|datev|w3|adobe|microsoft|apple|elster|bzst|europa|bund|sparkasse|ksk)$/i;
+  const z = {}, re = /(?:[a-z0-9._%+-]+@|www\.)([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})/gi; let m;
+  while ((m = re.exec(t))) { const d = m[1].toLowerCase(); if (d.includes(DOMAIN)) continue; const teil = d.split('.').slice(-2, -1)[0]; if (!teil || frei.test(teil)) continue; z[teil] = (z[teil] || 0) + 1; }
+  const best = Object.keys(z).sort((a, b) => z[b] - z[a])[0];
+  if (best) {
+    const f = t.match(new RegExp('\\b(' + best.replace(/-/g, '[- ]?') + '[A-Za-zÄÖÜäöüß&.\\- ]{0,30}?\\s(?:GmbH(?: & Co\\.? KG)?|SE|AG|KG|UG|OHG|e\\.K\\.|Ltd\\.?|Inc\\.?|LLC|B\\.V\\.|S\\.?A\\.?R\\.?L\\.?))', 'i'));
+    return sauber(f ? f[1] : best.charAt(0).toUpperCase() + best.slice(1)).slice(0, 40);
+  }
+  const g = t.match(/^\s*([A-ZÄÖÜ][A-Za-zÄÖÜäöüß&.\- ]{1,40}\s(?:GmbH(?: & Co\.? KG)?|SE|AG|KG|UG|OHG|e\.K\.|Ltd\.?|Inc\.?|LLC))\b/m);
+  return g && !/kuhtiq/i.test(g[1]) ? sauber(g[1]).slice(0, 40) : '';
+}
+// Bestehende Eingänge von der eigenen Domain nachträglich korrigieren (nur offene).
+function lieferantenKorrigieren() {
+  const l = register(), aend = [];
+  for (const e2 of l) {
+    if (e2.status !== 'neu' || !eigen(e2.von)) continue;
+    let mt = ''; try { mt = GmailApp.getMessageById(e2.msg).getPlainBody(); } catch (x) { }
+    const neu = lieferantWeitergeleitet(mt) || lieferantAusPdf(pdfText(e2.datei));
+    if (neu && neu !== e2.lieferant) { aend.push(e2.lieferant + ' → ' + neu + ' (' + e2.betreff + ')'); if (e2.zahlung && (!e2.zahlung.empfaenger || e2.zahlung.empfaenger === e2.lieferant)) e2.zahlung.empfaenger = neu; e2.lieferant = neu; }
+  }
+  if (aend.length) registerSpeichern(l);
+  return aend;
 }
 function betragRaten(t) {
   const re = /(gesamtbetrag|rechnungsbetrag|gesamtsumme|endbetrag|zu zahlen|amount paid|amount due|total|summe|gesamt|betrag)[^0-9\n€$]{0,25}(€|EUR|USD|US\$|\$)?\s*(-?[0-9]{1,3}(?:[.,\s'][0-9]{3})*[.,][0-9]{2})\s*(€|EUR|USD|\$)?/gi;
@@ -387,6 +420,10 @@ function analysieren(e2, neuRechnen, mailText) {
   let mt = mailText;
   if (mt === undefined) { try { const m = GmailApp.getMessageById(e2.msg); mt = m.getSubject() + '\n' + m.getPlainBody(); } catch (x) { mt = e2.betreff || ''; } }
   const t = pt + '\n' + mt;
+  if (eigen(e2.von) && (neuRechnen || !e2.lieferant || /^kuhtiq$/i.test(e2.lieferant))) {
+    const l2 = lieferantWeitergeleitet(mt) || lieferantAusPdf(pt);
+    if (l2) { if (e2.zahlung && (!e2.zahlung.empfaenger || /^kuhtiq$/i.test(e2.zahlung.empfaenger))) e2.zahlung.empfaenger = l2; e2.lieferant = l2; }
+  }
   const b = betragRaten(pt); if (b.betrag && (neuRechnen || !e2.betrag)) { e2.betrag = b.betrag; e2.waehrung = b.waehrung; }
   if (!e2.betrag) { const b2 = betragRaten(t); if (b2.betrag) { e2.betrag = b2.betrag; e2.waehrung = b2.waehrung; } }
   if (!e2.rnr || neuRechnen) e2.rnr = rnrRaten(pt) || e2.rnr || rnrRaten(t);
