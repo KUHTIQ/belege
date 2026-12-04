@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.14.0';
+const APPVERSION = '1.15.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -162,10 +162,15 @@ function renderStorage() {
 }
 
 // ---------- Abgleich Handy <-> PC (eigener Server per Google Apps Script, ohne Anmeldung) ----------
-const SERVER_GS = String.raw`// KUHTIQ Belege – Server für den Abgleich Handy <-> PC und den Mailversand.
+const SERVER_GS = String.raw`// KUHTIQ Belege – Server für Abgleich Handy <-> PC, Mailversand und Eingangsbelege.
 // Läuft in Ihrem Google-Konto. Bitte nicht weitergeben: enthält Ihren Zugangsschlüssel.
 const SCHLUESSEL = '__KEY__';
 const ORDNER = 'KUHTIQ Belege';
+const DOMAIN = 'kuhtiq.de';
+const POSTFAECHER = ['invoice', 'office', 'vertrieb', 'einkauf'];
+const APP = 'https://kuhtiq.github.io/belege/#/eingang';
+const EIN = ['Eingangsbelege'];
+const ST = { neu: '1 Zu prüfen', geprueft: '2 Bereit für DATEV', hochgeladen: '3 Hochgeladen', aussortiert: '0 Aussortiert' };
 
 function doGet() { return ContentService.createTextOutput('KUHTIQ Belege Server läuft.'); }
 
@@ -175,7 +180,8 @@ function doPost(e) {
   if (r.key !== SCHLUESSEL) return aus({ ok: false, err: 'Falscher Schlüssel' });
   const lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
-    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail() });
+    triggerPruefen();
+    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 2 });
     if (r.cmd === 'get') { const f = datei(r.pfad); return aus({ ok: true, data: f ? f.getBlob().getDataAsString('UTF-8') : null, ver: ver(r.pfad) }); }
     if (r.cmd === 'put') {
       if (r.ver !== undefined && r.ver !== ver(r.pfad)) return aus({ ok: false, konflikt: true });
@@ -185,6 +191,10 @@ function doPost(e) {
     if (r.cmd === 'pdf') { schreiben(r.pfad, Utilities.newBlob(Utilities.base64Decode(r.b64), 'application/pdf', name(r.pfad))); return aus({ ok: true }); }
     if (r.cmd === 'gibts') return aus({ ok: true, ja: !!datei(r.pfad) });
     if (r.cmd === 'mail') return aus(mail(r));
+    if (r.cmd === 'eingang') return aus({ ok: true, liste: register(), ab: abDatum() });
+    if (r.cmd === 'eingangSammeln') { if (r.ab) PropertiesService.getScriptProperties().setProperty('ab', r.ab); const n = sammelnIntern(false); return aus({ ok: true, neu: n, liste: register(), ab: abDatum() }); }
+    if (r.cmd === 'eingangDatei') { const e2 = register().find(x => x.id === r.id); if (!e2) throw new Error('Beleg nicht gefunden'); const b = DriveApp.getFileById(e2.datei).getBlob(); return aus({ ok: true, typ: b.getContentType(), b64: Utilities.base64Encode(b.getBytes()) }); }
+    if (r.cmd === 'eingangSetzen') return aus({ ok: true, eintrag: setzen(r), liste: register() });
     return aus({ ok: false, err: 'Unbekannter Befehl' });
   } catch (x) {
     return aus({ ok: false, err: String((x && x.message) || x) });
@@ -231,6 +241,90 @@ function mail(r) {
   GmailApp.sendEmail(r.an, r.betreff, r.text, o);
   return { ok: true, signatur: !!sig };
 }
+
+// ---------- Eingangsbelege ----------
+function triggerPruefen() {
+  if (ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'sammeln')) return;
+  ScriptApp.newTrigger('sammeln').timeBased().everyMinutes(15).create();
+}
+function abDatum() {
+  const p = PropertiesService.getScriptProperties().getProperty('ab');
+  if (p) return p;
+  const d = new Date(), q = Math.floor(d.getMonth() / 3) * 3;
+  return Utilities.formatDate(new Date(d.getFullYear(), q, 1), 'Europe/Berlin', 'yyyy-MM-dd');
+}
+function register() { const f = datei([...EIN, 'register.json']); return f ? JSON.parse(f.getBlob().getDataAsString('UTF-8')) : []; }
+function registerSpeichern(l) { const t = JSON.stringify(l); schreiben([...EIN, 'register.json'], Utilities.newBlob(t, 'application/json', 'register.json'), t); }
+function sammeln() { const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return; try { sammelnIntern(true); } finally { lock.releaseLock(); } }
+function sammelnIntern(melden) {
+  const liste = register(), bekannt = new Set(liste.map(x => x.msg));
+  const kw = '{subject:rechnung subject:invoice subject:receipt subject:quittung subject:beleg subject:bill subject:gutschrift subject:zahlungsbeleg subject:"your order" filename:rechnung filename:invoice filename:receipt filename:quittung}';
+  const an = POSTFAECHER.map(p => 'to:' + p + '@' + DOMAIN);
+  const q = 'after:' + abDatum().replace(/-/g, '/') + ' -in:trash -in:spam -in:chats (' + an[0] + ' OR ((' + an.slice(1).join(' OR ') + ') ' + kw + ' -from:' + DOMAIN + '))';
+  const threads = GmailApp.search(q, 0, 100), neu = [], tz = 'Europe/Berlin';
+  let label = GmailApp.getUserLabelByName('KUHTIQ Belege/erfasst') || GmailApp.createLabel('KUHTIQ Belege/erfasst');
+  for (const th of threads) {
+    for (const m of th.getMessages()) {
+      if (bekannt.has(m.getId()) || m.getDate() < new Date(abDatum())) continue;
+      const anAdr = (m.getTo() + ',' + m.getCc()).toLowerCase(), pf = POSTFAECHER.find(p => anAdr.includes(p + '@' + DOMAIN));
+      if (!pf || (pf !== POSTFAECHER[0] && m.getFrom().toLowerCase().includes('@' + DOMAIN))) continue;
+      const von = m.getFrom(), lief = lieferant(von), dat = Utilities.formatDate(m.getDate(), tz, 'yyyy-MM-dd');
+      let atts = m.getAttachments({ includeInlineImages: false }).filter(a => /pdf/i.test(a.getContentType()) || /\.pdf$/i.test(a.getName()) || (/image\/(jpe?g|png)/i.test(a.getContentType()) && a.getSize() > 30000));
+      let blobs = atts.map(a => a.copyBlob().setName(a.getName()));
+      if (!blobs.length) blobs = [Utilities.newBlob('<html><head><meta charset="utf-8"></head><body><p style="font:12px Arial;color:#555">Von: ' + esc(von) + '<br>An: ' + esc(m.getTo()) + '<br>Datum: ' + m.getDate() + '<br>Betreff: ' + esc(m.getSubject()) + '</p><hr>' + m.getBody() + '</body></html>', 'text/html', 'mail.html').getAs('application/pdf').setName('E-Mail ' + m.getSubject() + '.pdf')];
+      const text = m.getSubject() + '\n' + m.getPlainBody(), bet = betragRaten(text);
+      blobs.forEach((b, i) => {
+        const fname = sauber(dat + ' ' + lief + ' - ' + b.getName()).slice(0, 150);
+        const f = ordner([...EIN, ST.neu], true).createFile(b.setName(fname.replace(/(\.pdf)?$/i, /\.pdf$/i.test(b.getName()) || /pdf/.test(b.getContentType()) ? '.pdf' : '')));
+        const e2 = { id: m.getId() + '-' + i, msg: m.getId(), thread: th.getId(), datum: dat, von: von, lieferant: lief, betreff: m.getSubject(), postfach: pf + '@' + DOMAIN, datei: f.getId(), dateiname: f.getName(), betrag: bet.betrag, waehrung: bet.waehrung, status: 'neu', typ: '', nr: '', notiz: '', erfasst: new Date().toISOString() };
+        liste.push(e2); neu.push(e2);
+      });
+      bekannt.add(m.getId());
+    }
+    th.addLabel(label);
+  }
+  if (neu.length) {
+    registerSpeichern(liste);
+    if (melden) {
+      const ich = Session.getEffectiveUser().getEmail();
+      const zeilen = neu.map(e2 => '• ' + e2.datum + '  ' + e2.lieferant + '  ' + (e2.betrag ? e2.betrag.toFixed(2).replace('.', ',') + ' ' + e2.waehrung : '') + '  (' + e2.betreff + ')').join('\n');
+      GmailApp.sendEmail(ich, neu.length + ' neue' + (neu.length === 1 ? 'r Beleg' : ' Belege') + ' zu prüfen – KUHTIQ Belege', 'Neu eingesammelt:\n\n' + zeilen + '\n\nJetzt prüfen und Belegtyp wählen:\n' + APP, { name: 'KUHTIQ Belege' });
+    }
+  }
+  return neu.length;
+}
+function setzen(r) {
+  const liste = register(), e2 = liste.find(x => x.id === r.id);
+  if (!e2) throw new Error('Beleg nicht gefunden');
+  ['lieferant', 'datum', 'betrag', 'waehrung', 'typ', 'notiz'].forEach(k => { if (r[k] !== undefined) e2[k] = r[k]; });
+  const status = r.status || e2.status, f = DriveApp.getFileById(e2.datei);
+  if (status === 'geprueft') {
+    if (!e2.typ) throw new Error('Bitte einen Belegtyp wählen');
+    if (!e2.nr || e2.typAlt !== e2.typ) { e2.nr = liste.filter(x => x.typ === e2.typ && x.nr && x !== e2).reduce((m, x) => Math.max(m, Number(x.nr) || 0), 0) + 1; e2.typAlt = e2.typ; }
+    const endung = (f.getName().match(/\.[a-z0-9]+$/i) || ['.pdf'])[0];
+    f.setName(sauber(e2.typ + ' ' + String(e2.nr).padStart(3, '0') + ' ' + e2.datum + ' ' + e2.lieferant + (e2.betrag ? ' ' + Number(e2.betrag).toFixed(2).replace('.', ',') + ' ' + (e2.waehrung || 'EUR') : '')) + endung);
+    f.moveTo(ordner([...EIN, ST.geprueft, e2.typ], true));
+  } else if (status === 'aussortiert') f.moveTo(ordner([...EIN, ST.aussortiert], true));
+  else if (status === 'neu') f.moveTo(ordner([...EIN, ST.neu], true));
+  e2.status = status; e2.dateiname = f.getName(); e2.geaendert = new Date().toISOString();
+  registerSpeichern(liste);
+  return e2;
+}
+function lieferant(von) {
+  const m = von.match(/^\s*"?([^"<]+?)"?\s*</), n = m ? m[1].trim() : '';
+  const dom = (von.match(/@([^>\s]+)/) || [])[1] || '';
+  const teil = dom.split('.').slice(-2, -1)[0] || dom;
+  return sauber(n && !/no.?reply|rechnung|invoice|billing|support|service/i.test(n) ? n : teil.charAt(0).toUpperCase() + teil.slice(1)).slice(0, 40) || 'Unbekannt';
+}
+function betragRaten(t) {
+  const re = /(gesamtbetrag|rechnungsbetrag|gesamtsumme|endbetrag|zu zahlen|amount paid|amount due|total|summe|gesamt|betrag)[^0-9\n€$]{0,25}(€|EUR|USD|US\$|\$)?\s*(-?[0-9]{1,3}(?:[.,\s'][0-9]{3})*[.,][0-9]{2})\s*(€|EUR|USD|\$)?/gi;
+  let m, best = null;
+  while ((m = re.exec(t))) { const zahl = zahlLesen(m[3]); if (zahl > 0 && (!best || /gesamt|total|zu zahlen|amount/i.test(m[1]))) best = { betrag: zahl, waehrung: /USD|\$/.test((m[2] || '') + (m[4] || '')) ? 'USD' : 'EUR' }; }
+  return best || { betrag: null, waehrung: 'EUR' };
+}
+function zahlLesen(s) { s = s.replace(/[\s']/g, ''); if (/,\d{2}$/.test(s)) s = s.replace(/\./g, '').replace(',', '.'); else s = s.replace(/,/g, ''); return Math.round(parseFloat(s) * 100) / 100; }
+function sauber(s) { return String(s).replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim(); }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 `;
 let SRV = null;
 const SYNC = { state: 'aus', last: null, err: '', busy: null, timer: null };
@@ -370,6 +464,85 @@ setInterval(() => { if (document.visibilityState === 'visible' && srvOk()) syncN
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && srvOk()) syncNow(); });
 window.addEventListener('online', () => { if (srvOk()) syncNow(); });
 
+// ---------- Eingangsbelege (eingesammelt vom Server aus Gmail) ----------
+const EIN = { liste: null, laden: false, err: '', filter: 'neu', ab: '', zeit: 0 };
+const EIN_TYPEN_STD = ['Wareneinkauf', 'Betriebsausgabe', 'Software & Abos', 'Versand & Porto', 'Werbung & Marketing', 'Reisekosten', 'Eigenbedarf', 'Sonstiges'];
+const einTypen = () => (S().eingang && S().eingang.typen && S().eingang.typen.length ? S().eingang.typen : EIN_TYPEN_STD);
+const einBetrag = e => e.betrag === null || e.betrag === undefined || e.betrag === '' ? '–' : (e.waehrung === 'USD' ? '$ ' + fmt(e.betrag) : eur(e.betrag));
+async function einLaden(sammeln) {
+  if (!srvOk() || EIN.laden) return;
+  EIN.laden = true; if (location.hash.startsWith('#/eingang')) route();
+  try {
+    const j = await srv(sammeln ? 'eingangSammeln' : 'eingang', sammeln && $('#einab')?.value ? { ab: $('#einab').value } : {});
+    EIN.liste = j.liste || []; EIN.ab = j.ab || ''; EIN.err = ''; EIN.zeit = Date.now();
+    if (sammeln) toast(j.neu ? `${j.neu} neue${j.neu === 1 ? 'r Beleg' : ' Belege'} eingesammelt.` : 'Keine neuen Belege gefunden.');
+  } catch (e) { EIN.err = /Unbekannter Befehl/.test(e.message) ? 'Der Server muss noch aktualisiert werden (neue Version bereitstellen).' : e.message; if (sammeln) toast(EIN.err, true); }
+  EIN.laden = false; einBadge();
+  if (location.hash.startsWith('#/eingang') || location.hash.startsWith('#/uebersicht') || !location.hash || location.hash === '#/') { const ae = document.activeElement; if (!(ae && ae.matches && ae.matches('input,textarea,select')) && $('#modal').hidden) route(); }
+}
+function einBadge() { const n = (EIN.liste || []).filter(e => e.status === 'neu').length; document.querySelectorAll('.badge').forEach(b => { b.textContent = n || ''; b.hidden = !n; }); }
+function viewEingang() {
+  if (!srvOk()) return `<h1>Eingangsbelege</h1><div class="empty">Dafür muss zuerst der Abgleich eingerichtet sein (Einstellungen › Abgleich Handy ↔ PC).</div>`;
+  if (!EIN.liste && !EIN.laden && !EIN.err) setTimeout(() => einLaden(), 0);
+  const l = EIN.liste || [], f = EIN.filter, cnt = st => l.filter(e => e.status === st).length;
+  const rows = l.filter(e => f === 'alle' || e.status === f).sort((a, b) => (b.datum + b.erfasst).localeCompare(a.datum + a.erfasst));
+  const sum = rows.filter(e => e.waehrung !== 'USD').reduce((s2, e) => s2 + num(e.betrag), 0);
+  const chip = e => e.status === 'geprueft' ? `<span class="chip bezahlt">${esc(e.typ)} ${String(e.nr).padStart(3, '0')}</span>` : e.status === 'hochgeladen' ? `<span class="chip abgerechnet">bei DATEV</span>` : e.status === 'aussortiert' ? '<span class="chip storniert">aussortiert</span>' : '<span class="chip offen">prüfen</span>';
+  return `<div class="bar"><h1 style="margin:0">Eingangsbelege</h1><span class="grow"></span><button class="btn pri" data-act="ein-sammeln" ${EIN.laden ? 'disabled' : ''}>${EIN.laden ? 'Lädt …' : 'Jetzt einsammeln'}</button></div>
+  <div class="tabs" style="margin-bottom:14px">${[['neu', 'Zu prüfen'], ['geprueft', 'Bereit für DATEV'], ['aussortiert', 'Aussortiert'], ['alle', 'Alle']].map(([k, t]) => `<a href="#/eingang" data-act="ein-filter" data-f="${k}" class="${f === k ? 'on' : ''}">${t}${k !== 'alle' ? ` (${cnt(k)})` : ''}</a>`).join('')}</div>
+  ${EIN.err ? `<div class="banner" style="background:#f6dedb;border-color:#e3b3ad">${esc(EIN.err)}</div>` : ''}
+  ${!EIN.liste ? `<div class="empty">${EIN.laden ? 'Belege werden geladen …' : 'Noch nichts geladen.'}</div>` : rows.length ? `<table class="list"><thead><tr><th>Datum</th><th>Lieferant</th><th class="hide-m">Betreff</th><th class="hide-m">Postfach</th><th class="r">Betrag</th><th>Status</th></tr></thead><tbody>
+  ${rows.map(e => `<tr data-ein="${esc(e.id)}"><td class="mono">${dde(e.datum)}</td><td>${esc(e.lieferant)}</td><td class="hide-m small">${esc(e.betreff)}</td><td class="hide-m small muted">${esc(String(e.postfach).split('@')[0])}</td><td class="r mono">${einBetrag(e)}</td><td>${chip(e)}</td></tr>`).join('')}
+  </tbody></table><p class="small muted">Summe der angezeigten Belege in Euro: <b>${eur(sum)}</b></p>` : `<div class="empty">${f === 'neu' ? 'Keine neuen Belege – alles geprüft.' : 'Keine Belege in dieser Ansicht.'}</div>`}
+  <p class="small muted">Eingesammelt werden Rechnungen an invoice@, office@, vertrieb@ und einkauf@ seit ${EIN.ab ? dde(EIN.ab) : '–'} – automatisch alle 15 Minuten. Bei neuen Belegen kommt eine Benachrichtigung per Mail. Rechnungen aus Portalen (z. B. Alibaba) einfach an invoice@kuhtiq.de weiterleiten.</p>`;
+}
+async function einOeffnen(id) {
+  const e = (EIN.liste || []).find(x => x.id === id); if (!e) return;
+  const typen = einTypen(), opt = typen.map(t => `<option ${t === e.typ ? 'selected' : ''}>${esc(t)}</option>`).join('');
+  modal(`<div class="bar" style="margin-bottom:8px"><h2 style="margin:0">${esc(e.lieferant)} · ${dde(e.datum)}</h2><span class="grow"></span><button class="btn" data-m="close">Schließen</button></div>
+  <div class="einbox"><div class="einprev" id="einprev"><div class="empty">PDF wird geladen …</div></div>
+  <form class="grid" id="einf" style="align-content:start">
+    <div class="small muted">${esc(e.betreff)}<br>an ${esc(e.postfach)} · ${esc(e.von)}</div>
+    <div><label>Belegtyp</label><select name="typ"><option value="">– bitte wählen –</option>${opt}</select></div>
+    <div><label>Lieferant</label><input name="lieferant" value="${esc(e.lieferant)}"></div>
+    <div class="grid g2"><div><label>Belegdatum</label><input type="date" name="datum" value="${esc(e.datum)}"></div>
+    <div><label>Betrag brutto</label><div style="display:flex;gap:6px"><input name="betrag" inputmode="decimal" value="${e.betrag === null || e.betrag === undefined ? '' : fmt(e.betrag)}" style="flex:1"><select name="waehrung" style="width:auto">${['EUR', 'USD'].map(w => `<option ${w === (e.waehrung || 'EUR') ? 'selected' : ''}>${w}</option>`).join('')}</select></div></div></div>
+    <div><label>Notiz (optional)</label><input name="notiz" value="${esc(e.notiz || '')}"></div>
+    ${e.status === 'geprueft' ? `<div class="small muted">Abgelegt als: ${esc(e.dateiname)}</div>` : ''}
+  </form></div>
+  <div class="actions">${e.status !== 'neu' ? '<button class="btn" data-m="neu" style="margin-right:auto">Zurück zu „Zu prüfen“</button>' : ''}${e.status !== 'aussortiert' ? '<button class="btn danger" data-m="aussortiert">Aussortieren</button>' : ''}<button class="btn pri" data-m="geprueft">${e.status === 'geprueft' ? 'Änderungen speichern' : 'Geprüft – ablegen'}</button></div>`,
+    async act => {
+      const fd = Object.fromEntries(new FormData($('#einf')));
+      if (act === 'geprueft' && !fd.typ) return toast('Bitte einen Belegtyp wählen.', true);
+      const betrag = String(fd.betrag).trim() === '' ? null : num(fd.betrag);
+      try {
+        const j = await srv('eingangSetzen', { id: e.id, status: act, typ: fd.typ, lieferant: fd.lieferant.trim() || e.lieferant, datum: fd.datum || e.datum, betrag, waehrung: fd.waehrung, notiz: fd.notiz });
+        EIN.liste = j.liste;
+        if (act === 'geprueft' && FS.ok && EIN.blob) { try { await writePath(['Eingangsbelege', '2 Bereit für DATEV', j.eintrag.typ, j.eintrag.dateiname], EIN.blob); } catch { } }
+        einBadge(); route();
+        toast(act === 'geprueft' ? `Abgelegt als „${j.eintrag.dateiname}“.` : act === 'aussortiert' ? 'Beleg aussortiert.' : 'Zurück in „Zu prüfen“.');
+        const naechster = act !== 'neu' && EIN.filter === 'neu' && EIN.liste.filter(x => x.status === 'neu').sort((a, b) => (b.datum + b.erfasst).localeCompare(a.datum + a.erfasst))[0];
+        if (naechster) { setTimeout(() => einOeffnen(naechster.id), 50); }
+        return true;
+      } catch (err) { toast('Speichern fehlgeschlagen: ' + err.message, true); return false; }
+    }, true);
+  EIN.blob = null;
+  try {
+    const j = await srv('eingangDatei', { id });
+    const bytes = Uint8Array.from(atob(j.b64), c => c.charCodeAt(0)); EIN.blob = new Blob([bytes], { type: j.typ });
+    const url = URL.createObjectURL(EIN.blob), el = $('#einprev'); if (!el) return;
+    el.innerHTML = /pdf/.test(j.typ) ? `<iframe src="${url}"></iframe><a class="btn sm" href="${url}" target="_blank" rel="noopener" style="margin-top:6px">PDF in neuem Fenster</a>` : `<img src="${url}" alt="Beleg" style="max-width:100%">`;
+  } catch (err) { const el = $('#einprev'); if (el) el.innerHTML = `<div class="empty">Vorschau nicht möglich: ${esc(err.message)}</div>`; }
+}
+function einSettingsHtml() {
+  return `<h2>Eingangsbelege</h2><div class="card grid g2">
+    <div class="span2 small muted" style="margin-top:0">Belegtypen für die Klassifizierung – einer pro Zeile (später die Reiter aus DATEV). Die Nummern je Typ vergibt die App fortlaufend.</div>
+    <div><label>Belegtypen</label><textarea id="eintypen" style="min-height:170px">${esc(einTypen().join('\n'))}</textarea></div>
+    <div><label>Einsammeln ab Datum</label><input type="date" id="einab" value="${esc(EIN.ab || '')}"><p class="small muted">Ältere Mails werden ignoriert. Nach einer Änderung auf „Jetzt einsammeln“ tippen.</p><button class="btn" data-act="ein-sammeln">Jetzt einsammeln</button></div>
+  </div>`;
+}
+setInterval(() => { if (document.visibilityState === 'visible' && srvOk() && Date.now() - EIN.zeit > 5 * 60000) einLaden(); }, 60000);
+
 // ---------- Rechnen ----------
 function calc(b) {
   const rates = {}; let zw = 0, ek = 0;
@@ -467,6 +640,7 @@ function route() {
   else if (view === 'einstellungen') { app.innerHTML = viewSettings(); setTimeout(qrZeigen, 0); }
   else if (view === 'zahlungen') app.innerHTML = viewZahlungen();
   else if (view === 'uebersicht') app.innerHTML = viewUebersicht();
+  else if (view === 'eingang') app.innerHTML = viewEingang();
   if (FS.supported && !FS.ok) app.insertAdjacentHTML('afterbegin', `<div class="banner" style="background:#f6dedb;border-color:#e3b3ad"><b>Achtung:</b> Daten und PDFs werden gerade <b>nicht</b> im OneDrive-Ordner gespeichert${FS.handle ? ` (Ordner „${esc(FS.handle.name)}“ ist nicht freigegeben)` : ''}.<button class="btn pri sm" data-act="${FS.handle ? 'folder' : 'folder-new'}">${FS.handle ? 'Ordner verbinden' : 'OneDrive-Ordner wählen'}</button></div>`);
   if (!srvOk()) app.insertAdjacentHTML('afterbegin', `<div class="banner" data-syncbanner="1"><span><b>Abgleich Handy ↔ PC</b> ist auf diesem Gerät noch nicht eingerichtet.</span><a class="btn pri sm" href="#/einstellungen">Einrichten</a></div>`);
   const side = $('.side'); if (side) { side.classList.remove('more-open'); const mb = $('.more-btn'); if (mb) mb.classList.toggle('on', !!side.querySelector('a.more-item.on')); }
@@ -671,6 +845,7 @@ function viewSettings() {
     : '<p style="margin:0">Dieser Browser kann nicht direkt in Ordner speichern. Bitte am PC Chrome oder Edge verwenden. Bis dahin: regelmäßig unten „Sicherung exportieren“.</p>'}
   </div>
   ${syncSettingsHtml()}
+  ${srvOk() ? einSettingsHtml() : ''}
   <h2>Firma &amp; Briefpapier</h2><div class="card grid g3">
     ${f('firma.name', 'Firmenname', F.name)}${f('firma.strasse', 'Straße', F.strasse)}${f('firma.plzOrt', 'PLZ Ort', F.plzOrt)}
     ${f('firma.gf', 'Geschäftsführer', F.gf)}${f('firma.registergericht', 'Registergericht', F.registergericht)}${f('firma.hrb', 'Handelsregister', F.hrb)}
@@ -935,7 +1110,8 @@ function viewUebersicht() {
   const ang = fertig.filter(b => b.art === 'angebot' && b.datum.startsWith(y)), angOk = ang.filter(b => b.status === 'angenommen').length;
   const kd = {}; re.forEach(b => { const k = kundeVon(b) || '–'; kd[k] = (kd[k] || 0) + calc(b).netto; });
   const top = Object.entries(kd).filter(t => t[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 5), topMax = Math.max(1, ...top.map(t => t[1]));
-  return `<div class="bar"><h1 style="margin:0">Übersicht</h1><span class="grow"></span><select data-act="uj" style="width:auto">${jahre.map(j => `<option ${j === y ? 'selected' : ''}>${j}</option>`).join('')}</select></div>
+  const einNeu = (EIN.liste || []).filter(e => e.status === 'neu').length;
+  return `${einNeu ? `<div class="banner"><span><b>${einNeu} neue${einNeu === 1 ? 'r Eingangsbeleg' : ' Eingangsbelege'}</b> zu prüfen.</span><a class="btn pri sm" href="#/eingang">Jetzt prüfen</a></div>` : ''}<div class="bar"><h1 style="margin:0">Übersicht</h1><span class="grow"></span><select data-act="uj" style="width:auto">${jahre.map(j => `<option ${j === y ? 'selected' : ''}>${j}</option>`).join('')}</select></div>
   <div class="kpis"><div class="kpi"><span>Umsatz netto ${y}</span><b>${eur(sum(umsatz))}</b></div><div class="kpi"><span>Umsatz brutto ${y}</span><b>${eur(re.reduce((s, b) => s + calc(b).brutto, 0))}</b></div><div class="kpi"><span>Zahlungseingang ${y}</span><b>${eur(sum(eingang))}</b></div><div class="kpi warn"><span>Offene Posten</span><b>${eur(offen)}</b></div><div class="kpi"><span>Rechnungen ${y}</span><b>${re.filter(b => b.art === 'rechnung').length}</b></div><div class="kpi"><span>Angebote angenommen</span><b>${angOk} von ${ang.length}</b></div></div>
   <div class="card"><b>Umsatz netto und Zahlungseingang je Monat</b><div class="legend"><span class="lg a"></span>Umsatz netto <span class="lg b"></span>Zahlungseingang</div>${barChart(umsatz, eingang)}</div>
   <h2>Top-Kunden ${y} (netto)</h2><div class="card">${top.length ? top.map(([k, v]) => `<div class="hbar"><span>${esc(k)}</span><div><i style="width:${Math.max(2, v / topMax * 100)}%"></i></div><b class="mono">${eur(v)}</b></div>`).join('') : '<div class="muted">Noch keine Rechnungen in diesem Jahr.</div>'}</div>`;
@@ -1004,6 +1180,7 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', async e => {
   const el = e.target;
+  if (el.id === 'eintypen') { S().eingang = { ...(S().eingang || {}), typen: el.value.split('\n').map(x => x.trim()).filter(Boolean) }; await save(); toast('Belegtypen gespeichert'); return; }
   if (el.dataset.s) { // Einstellungen
     const path = el.dataset.s.split('.'); let o = S(); while (path.length > 1) o = o[path.shift()];
     const old = o[path[0]]; o[path[0]] = typeof old === 'number' ? num(el.value) : el.value;
@@ -1037,7 +1214,8 @@ document.addEventListener('mousedown', e => { const it = e.target.closest('.drop
 let saveT; function debounceSave() { clearTimeout(saveT); saveT = setTimeout(save, 600); }
 
 document.addEventListener('click', async e => {
-  const tr = !e.target.closest('[data-act]') && e.target.closest('tr[data-open],tr[data-kunde],tr[data-artikel]');
+  const tr = !e.target.closest('[data-act]') && e.target.closest('tr[data-open],tr[data-kunde],tr[data-artikel],tr[data-ein]');
+  if (tr && tr.dataset.ein) return einOeffnen(tr.dataset.ein);
   if (tr) { if (tr.dataset.open) location.hash = '#/beleg/' + tr.dataset.open; else if (tr.dataset.kunde) kundeForm(kundeById(tr.dataset.kunde)); else artikelForm(DB.data.artikel.find(a => a.id === tr.dataset.artikel)); return; }
   const btn = e.target.closest('[data-act]'); if (!btn || btn.tagName === 'INPUT') return;
   const act = btn.dataset.act;
@@ -1047,6 +1225,8 @@ document.addEventListener('click', async e => {
       case 'folder-new': return folderConnect(true);
       case 'pdf-alle': return pdfAlle(false);
       case 'pdf-drive': return pdfsNachDrive();
+      case 'ein-sammeln': return einLaden(true);
+      case 'ein-filter': { e.preventDefault(); EIN.filter = btn.dataset.f; return route(); }
       case 'sync': { if (!srvOk()) { location.hash = '#/einstellungen'; return; } const ok = await syncNow(); toast(ok ? 'Abgleich fertig – Handy und PC sind auf demselben Stand.' : 'Abgleich nicht möglich: ' + SYNC.err, !ok); return; }
       case 'srv-verbinden': return srvVerbinden($('#srvcode').value);
       case 'srv-url': { const u = $('#srvurl').value.trim().replace(/[?#].*$/, ''); if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(u)) return toast('Bitte die Web-App-URL einfügen (endet auf /exec).', true); const k = await kvGet('serverKeyNeu'); if (!k) return toast('Bitte zuerst den Server-Code kopieren (Schritt 2).', true); return srvVerbinden(u + '#' + k); }
@@ -1159,5 +1339,5 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.ser
   try { await folderInit(); } catch (e) { toast('OneDrive-Ordner nicht lesbar: ' + e.message, true); }
   renderStorage(); route();
   renderSync(); gisLaden().catch(() => { });
-  if (srvOk()) syncNow();
+  if (srvOk()) { syncNow(); einLaden(); }
 })();
