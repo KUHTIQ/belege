@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.19.0';
+const APPVERSION = '1.20.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -173,6 +173,7 @@ const EIN = ['Eingangsbelege'];
 const ST = { neu: '1 Zu prüfen', geprueft: '2 Bereit für DATEV', hochgeladen: '3 Hochgeladen', aussortiert: '0 Aussortiert', info: '4 Info & Korrespondenz' };
 const BELEGARTEN = ['rechnung', 'gutschrift'];
 const NACHTRAG = 'Nachträge';
+const FEHLEND = 'fehlende-belege.json';
 const IGNORIEREN_STD = ['ionos'];
 
 // Einmalig ausführen (oben „Ausführen“): richtet das automatische Einsammeln alle 15 Minuten ein.
@@ -187,7 +188,7 @@ function doPost(e) {
   const lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
     try { triggerPruefen(); } catch (x) { }
-    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 7 });
+    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 8 });
     if (r.cmd === 'get') { const f = datei(r.pfad); return aus({ ok: true, data: f ? f.getBlob().getDataAsString('UTF-8') : null, ver: ver(r.pfad) }); }
     if (r.cmd === 'put') {
       if (r.ver !== undefined && r.ver !== ver(r.pfad)) return aus({ ok: false, konflikt: true });
@@ -197,10 +198,11 @@ function doPost(e) {
     if (r.cmd === 'pdf') { schreiben(r.pfad, Utilities.newBlob(Utilities.base64Decode(r.b64), 'application/pdf', name(r.pfad))); return aus({ ok: true }); }
     if (r.cmd === 'gibts') return aus({ ok: true, ja: !!datei(r.pfad) });
     if (r.cmd === 'mail') return aus(mail(r));
-    if (r.cmd === 'eingang') return aus({ ok: true, liste: vorschlaege(register()), ab: abDatum(), ignorieren: ignorierListe() });
+    if (r.cmd === 'eingang') return aus({ ok: true, liste: vorschlaege(register()), ab: abDatum(), ignorieren: ignorierListe(), fehlend: fehlendListe() });
+    if (r.cmd === 'fehlend') return aus({ ok: true, liste: fehlendAendern(r) });
     if (r.cmd === 'eingangSammeln') { if (r.ab) PropertiesService.getScriptProperties().setProperty('ab', r.ab); const n = sammelnIntern(false) + nachtraegeOrdner(); return aus({ ok: true, neu: n, liste: vorschlaege(register()), ab: abDatum(), ignorieren: ignorierListe() }); }
     if (r.cmd === 'eingangDatei') { const e2 = register().find(x => x.id === r.id); if (!e2) throw new Error('Beleg nicht gefunden'); const b = DriveApp.getFileById(e2.datei).getBlob(); return aus({ ok: true, typ: b.getContentType(), b64: Utilities.base64Encode(b.getBytes()) }); }
-    if (r.cmd === 'eingangSetzen') return aus({ ok: true, eintrag: setzen(r), liste: vorschlaege(register()) });
+    if (r.cmd === 'eingangSetzen') return aus({ ok: true, eintrag: setzen(r), liste: vorschlaege(register()), fehlend: fehlendListe() });
     if (r.cmd === 'nachtrag') { const l = register(), b = Utilities.newBlob(Utilities.base64Decode(r.b64), r.typ || 'application/pdf', r.name || 'Beleg.pdf'); const x = nachtragAnlegen(b, l, r.bezahlt); registerSpeichern(l); return aus({ ok: true, doppelt: x.doppelt || null, eintrag: x.eintrag || null, liste: vorschlaege(l) }); }
     if (r.cmd === 'hochgeladen') return aus({ ok: true, anzahl: hochgeladen(r.ids || [], r.datum, r.zurueck), liste: vorschlaege(register()) });
     if (r.cmd === 'ignorieren') { if (r.liste) PropertiesService.getScriptProperties().setProperty('ignorieren', JSON.stringify(r.liste.map(x => String(x).toLowerCase().trim()).filter(Boolean))); return aus({ ok: true, ignorieren: ignorierListe() }); }
@@ -328,17 +330,20 @@ function setzen(r) {
     const artName = { info: 'Info', mahnung: 'Mahnung', verlauf: 'Korrespondenz' }[e2.art] || 'Sonstiges';
     f.setName(sauber(e2.datum + ' ' + e2.lieferant + ' ' + artName + (e2.rnr ? ' zu ' + e2.rnr : '')) + endung);
     f.moveTo(ordner([...EIN, ST.info, sauber(e2.lieferant) || 'Unbekannt'], true));
-  } else if (status === 'geprueft') {
+  } else if (status === 'geprueft' || status === 'hochgeladen') {
     if (!e2.typ) throw new Error('Bitte einen Belegtyp wählen');
     if (!e2.nr || e2.typAlt !== e2.typ) { e2.nr = liste.filter(x => x.typ === e2.typ && x.nr && x !== e2).reduce((m, x) => Math.max(m, Number(x.nr) || 0), 0) + 1; e2.typAlt = e2.typ; }
     const endung = (f.getName().match(/\.[a-z0-9]+$/i) || ['.pdf'])[0];
     f.setName(sauber(e2.typ + ' ' + String(e2.nr).padStart(3, '0') + ' ' + e2.datum + ' ' + e2.lieferant + (e2.betrag ? ' ' + Number(e2.betrag).toFixed(2).replace('.', ',') + ' ' + (e2.waehrung || 'EUR') : '')) + endung);
-    f.moveTo(ordner([...EIN, ST.geprueft, e2.typ], true));
-  } else if (status === 'hochgeladen') { if (!e2.typ) throw new Error('Bitte einen Belegtyp wählen'); f.moveTo(hochOrdner(e2)); }
+    if (status === 'hochgeladen') { if (!e2.hochgeladenAm) e2.hochgeladenAm = r.hochgeladenAm || heute(); f.moveTo(hochOrdner(e2)); }
+    else f.moveTo(ordner([...EIN, ST.geprueft, e2.typ], true));
+  }
   else if (status === 'aussortiert') f.moveTo(ordner([...EIN, ST.aussortiert], true));
   else if (status === 'neu') f.moveTo(ordner([...EIN, ST.neu], true));
   e2.status = status; e2.dateiname = f.getName(); e2.geaendert = new Date().toISOString();
+  if (r.posten) e2.posten = r.posten;
   registerSpeichern(liste);
+  if (r.posten) fehlendAendern({ setzen: { id: r.posten, status: 'erledigt', belegId: e2.id, erledigtAm: heute() } });
   if (e2.msg) { try { mailAblegen(e2, liste); } catch (x) { } }
   return e2;
 }
@@ -608,6 +613,18 @@ function hochgeladen(ids, datum, zurueck) {
   if (n) registerSpeichern(l);
   return n;
 }
+// ---------- Fehlende Belege (Bank-/Amex-Posten ohne Beleg, ab v8) ----------
+function fehlendListe() { const f = datei([...EIN, FEHLEND]); return f ? JSON.parse(f.getBlob().getDataAsString('UTF-8')) : []; }
+function fehlendSpeichern(l) { const t = JSON.stringify(l); schreiben([...EIN, FEHLEND], Utilities.newBlob(t, 'application/json', FEHLEND), t); }
+// neu: Liste neuer Posten (gleiche id wird übersprungen); setzen: {id, ...Felder}; loeschen: id
+function fehlendAendern(r) {
+  const l = fehlendListe(); let geaendert = false;
+  (r.neu || []).forEach(p => { if (!p || l.some(x => x.id === p.id)) return; l.push(Object.assign({ id: 'p' + Utilities.getUuid().replace(/-/g, '').slice(0, 12), status: 'offen', erfasst: heute() }, p)); geaendert = true; });
+  if (r.setzen) { const p = l.find(x => x.id === r.setzen.id); if (p) { Object.keys(r.setzen).forEach(k => { if (k !== 'id') p[k] = r.setzen[k]; }); p.geaendert = new Date().toISOString(); geaendert = true; } }
+  if (r.loeschen) { const i = l.findIndex(x => x.id === r.loeschen); if (i >= 0) { l.splice(i, 1); geaendert = true; } }
+  if (geaendert) fehlendSpeichern(l);
+  return l;
+}
 `;
 let SRV = null;
 const SYNC = { state: 'aus', last: null, err: '', busy: null, timer: null };
@@ -769,11 +786,12 @@ async function einLaden(sammeln) {
   EIN.laden = true; if (location.hash.startsWith('#/eingang')) route();
   try {
     const j = await srv(sammeln ? 'eingangSammeln' : 'eingang', sammeln && $('#einab')?.value ? { ab: $('#einab').value } : {});
-    EIN.liste = j.liste || []; EIN.ab = j.ab || ''; if (j.ignorieren) EIN.ignorieren = j.ignorieren; EIN.err = ''; EIN.zeit = Date.now();
+    EIN.liste = j.liste || []; EIN.ab = j.ab || ''; if (j.ignorieren) EIN.ignorieren = j.ignorieren; if (j.fehlend) HZ.fehlend = j.fehlend; EIN.err = ''; EIN.zeit = Date.now();
+    setTimeout(oneDriveSpiegeln, 300);
     if (sammeln) toast(j.neu ? `${j.neu} neue${j.neu === 1 ? 'r Beleg' : ' Belege'} eingesammelt.` : 'Keine neuen Belege gefunden.');
   } catch (e) { EIN.err = /Unbekannter Befehl/.test(e.message) ? 'Der Server muss noch aktualisiert werden (neue Version bereitstellen).' : e.message; if (sammeln) toast(EIN.err, true); }
   EIN.laden = false; einBadge();
-  if (location.hash.startsWith('#/eingang') || location.hash.startsWith('#/uebersicht') || !location.hash || location.hash === '#/') { const ae = document.activeElement; if (!(ae && ae.matches && ae.matches('input,textarea,select')) && $('#modal').hidden) route(); }
+  if (location.hash.startsWith('#/eingang') || location.hash.startsWith('#/hinzu') || location.hash.startsWith('#/uebersicht') || !location.hash || location.hash === '#/') { const ae = document.activeElement; if (!(ae && ae.matches && ae.matches('input,textarea,select')) && $('#modal').hidden) route(); }
 }
 function einBadge() { const n = (EIN.liste || []).filter(e => e.status === 'neu').length; document.querySelectorAll('.badge').forEach(b => { b.textContent = n || ''; b.hidden = !n; }); }
 function viewEingang() {
@@ -787,14 +805,14 @@ function viewEingang() {
   const sum = rows.filter(e => e.waehrung !== 'USD' && istBeleg(e)).reduce((s2, e) => s2 + num(e.betrag), 0);
   const chip = e => (e.dublette && e.status === 'neu' ? '<span class="chip storniert">doppelt?</span> ' : '') + chip0(e);
   const chip0 = e => e.status === 'hochgeladen' ? `<span class="chip abgerechnet">${esc(e.typ)} · bei DATEV</span>` : e.status === 'geprueft' && !istBeleg(e) ? `<span class="chip">${EIN_ARTKURZ[einArt(e)]}</span>` : e.status === 'neu' && !istBeleg(e) ? `<span class="chip offen">prüfen · ${EIN_ARTKURZ[einArt(e)]}?</span>` : e.status === 'geprueft' ? `<span class="chip bezahlt">${esc(e.typ)} ${String(e.nr).padStart(3, '0')}</span>${einArt(e) === 'rechnung' && e.zahlung ? (e.zahlung.status === 'offen' ? ' <span class="chip offen">zu zahlen</span>' : e.zahlung.status === 'automatisch' ? ' <span class="chip">Lastschrift</span>' : ' <span class="chip bezahlt">bezahlt</span>') : ''}` : e.status === 'hochgeladen' ? `<span class="chip abgerechnet">bei DATEV</span>` : e.status === 'aussortiert' ? '<span class="chip storniert">aussortiert</span>' : '<span class="chip offen">prüfen</span>';
-  return `<div class="bar"><h1 style="margin:0">Eingangsbelege</h1><span class="grow"></span><button class="btn" data-act="ein-nachtrag">+ Beleg hinzufügen</button><button class="btn pri" data-act="ein-sammeln" ${EIN.laden ? 'disabled' : ''}>${EIN.laden ? 'Lädt …' : 'Jetzt einsammeln'}</button></div>
+  return `<div class="bar"><h1 style="margin:0">Eingangsbelege</h1><span class="grow"></span><a class="btn" href="#/hinzu">+ Beleg hinzufügen</a><button class="btn pri" data-act="ein-sammeln" ${EIN.laden ? 'disabled' : ''}>${EIN.laden ? 'Lädt …' : 'Jetzt einsammeln'}</button></div>
   <div class="bar"><input class="search" placeholder="Suchen: Lieferant, Rechnungsnr., Betrag …" value="${esc(EINQ)}" data-f="einq"></div>
   <div class="tabs" style="margin-bottom:14px">${[['neu', 'Zu prüfen'], ['geprueft', 'Bereit für DATEV'], ['hochgeladen', 'Bei DATEV'], ['info', 'Info & Verlauf'], ['aussortiert', 'Aussortiert'], ['alle', 'Alle']].map(([k, t]) => `<a href="#/eingang" data-act="ein-filter" data-f="${k}" class="${f === k ? 'on' : ''}">${t}${k !== 'alle' ? ` (${cnt(k)})` : ''}</a>`).join('')}</div>
   ${EIN.err ? `<div class="banner" style="background:#f6dedb;border-color:#e3b3ad">${esc(EIN.err)}</div>` : ''}
   ${!EIN.liste ? `<div class="empty">${EIN.laden ? 'Belege werden geladen …' : 'Noch nichts geladen.'}</div>` : rows.length ? `${f === 'geprueft' ? `<div class="banner">Nach dem Hochladen zu DATEV Unternehmen online: Belege anhaken und <button class="btn sm pri" data-act="ein-hoch">Als hochgeladen markieren</button> <button class="btn sm" data-act="ein-alle">alle an/aus</button><br><span class="small muted">Sie wandern dann nach „3 Hochgeladen › Jahr › Quartal › Belegtyp“.</span></div>` : ''}<table class="list"><thead><tr>${f === 'geprueft' ? '<th></th>' : ''}<th>Datum</th><th>Lieferant</th><th class="hide-m">Betreff</th><th class="hide-m">Postfach</th><th class="r">Betrag</th><th>Status</th></tr></thead><tbody>
   ${rows.map(e => `<tr data-ein="${esc(e.id)}">${f === 'geprueft' ? `<td style="width:28px"><input type="checkbox" data-act="ein-ausw" data-id="${esc(e.id)}" ${EINAUSW.has(e.id) ? 'checked' : ''}></td>` : ''}<td class="mono">${dde(e.datum)}</td><td>${esc(e.lieferant)}</td><td class="hide-m small">${esc(e.betreff)}</td><td class="hide-m small muted">${esc(String(e.postfach).split('@')[0])}</td><td class="r mono">${einBetrag(e)}</td><td>${chip(e)}</td></tr>`).join('')}
   </tbody></table><p class="small muted">Summe der angezeigten Belege in Euro: <b>${eur(sum)}</b></p>` : `<div class="empty">${f === 'neu' ? 'Keine neuen Belege – alles geprüft.' : 'Keine Belege in dieser Ansicht.'}</div>`}
-  <p class="small muted">Eingesammelt werden Rechnungen an invoice@, office@, vertrieb@ und einkauf@ seit ${EIN.ab ? dde(EIN.ab) : '–'} – automatisch alle 15 Minuten. Bei neuen Belegen kommt eine Benachrichtigung per Mail. Rechnungen aus Portalen (z. B. Alibaba) einfach an invoice@kuhtiq.de weiterleiten. Belege, die nicht per Mail kamen (Foto, PDF vom PC), mit „+ Beleg hinzufügen“ hochladen – doppelte erkennt die App.</p>`;
+  <p class="small muted">Eingesammelt werden Rechnungen an invoice@, office@, vertrieb@ und einkauf@ seit ${EIN.ab ? dde(EIN.ab) : '–'} – automatisch alle 15 Minuten. Bei neuen Belegen kommt eine Benachrichtigung per Mail. Rechnungen aus Portalen (z. B. Alibaba) einfach an invoice@kuhtiq.de weiterleiten. Belege, die nicht per Mail kamen (Foto, PDF vom PC), im Reiter „Belege“ hinzufügen – doppelte erkennt die App.</p>`;
 }
 async function einOeffnen(id) {
   const e = (EIN.liste || []).find(x => x.id === id); if (!e) return;
@@ -836,7 +854,7 @@ async function einOeffnen(id) {
       const betrag = String(fd.betrag).trim() === '' ? null : num(fd.betrag);
       try {
         const j = await srv('eingangSetzen', { id: e.id, status: act === 'geprueft' && e.status === 'hochgeladen' && beleg ? 'hochgeladen' : act, typ: fd.typ, lieferant: fd.lieferant.trim() || e.lieferant, datum: fd.datum || e.datum, betrag, waehrung: fd.waehrung, notiz: fd.notiz, rnr: fd.rnr.trim(), art: fd.art, label: lab, zahlung: fd.art === 'rechnung' ? zahlAusForm(fd, e) : undefined });
-        EIN.liste = j.liste;
+        EIN.liste = j.liste; if (j.fehlend) HZ.fehlend = j.fehlend; setTimeout(oneDriveSpiegeln, 300);
         if (act === 'geprueft' && e.status !== 'hochgeladen' && FS.ok && EIN.blob) { try { await writePath(beleg ? ['Eingangsbelege', '2 Bereit für DATEV', j.eintrag.typ, j.eintrag.dateiname] : ['Eingangsbelege', '4 Info & Korrespondenz', j.eintrag.lieferant, j.eintrag.dateiname], EIN.blob); } catch { } }
         einBadge(); route();
         toast(act === 'geprueft' ? `Abgelegt${beleg ? '' : ' unter Info & Korrespondenz'} als „${j.eintrag.dateiname}“.` : act === 'aussortiert' ? 'Beleg aussortiert.' : 'Zurück in „Zu prüfen“.');
@@ -886,9 +904,232 @@ async function einHochgeladen() {
   const ids = [...EINAUSW].filter(id => (EIN.liste || []).some(x => x.id === id && x.status === 'geprueft'));
   if (!ids.length) return toast('Bitte zuerst Belege anhaken.', true);
   if (!confirm(`${ids.length} Beleg${ids.length === 1 ? '' : 'e'} als „zu DATEV hochgeladen“ markieren?`)) return;
-  try { const j = await srv('hochgeladen', { ids, datum: today() }); EIN.liste = j.liste; EINAUSW = new Set(); route(); toast(`${j.anzahl} Beleg${j.anzahl === 1 ? '' : 'e'} unter „Bei DATEV“ abgelegt.`); }
+  try { const j = await srv('hochgeladen', { ids, datum: today() }); EIN.liste = j.liste; EINAUSW = new Set(); route(); toast(`${j.anzahl} Beleg${j.anzahl === 1 ? '' : 'e'} unter „Bei DATEV“ abgelegt.`); setTimeout(oneDriveSpiegeln, 300); }
   catch (err) { toast('Fehlgeschlagen: ' + err.message, true); }
 }
+// ---------- Reiter „Belege“: Belege hinzufügen, fragen, ablegen (ab 1.20.0) ----------
+const HZ = { fehlend: null, laden: false, status: '', posten: '', zeigeErledigt: false, laeuft: false };
+const HZ_WAS = [
+  ['nachzuegler', 'Nachzügler zu einem fehlenden Posten', 'Bank- oder Amex-Buchung, zu der der Beleg fehlte – der Posten wird erledigt'],
+  ['offen', 'Neue Rechnung – noch zu zahlen', 'erscheint unter „Zu zahlen“'],
+  ['bezahlt', 'Schon bezahlt', 'per Karte, PayPal, bar oder schon überwiesen'],
+  ['lastschrift', 'Wird abgebucht (Lastschrift)', 'nicht überweisen'],
+  ['datev', 'Schon bei DATEV hochgeladen', 'wird direkt unter „3 Hochgeladen › Jahr › Quartal“ abgelegt'],
+  ['info', 'Nur Info / Schriftverkehr', 'kein Beleg für DATEV, Ablage unter „4 Info & Korrespondenz“'],
+  ['spaeter', 'Später entscheiden', 'bleibt im Eingang unter „Zu prüfen“']];
+const hzSauber = s => String(s || '').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+const hzQuartal = d => 'Q' + (Math.floor((Number(String(d).slice(5, 7)) - 1) / 3) + 1);
+const hzOffen = () => (HZ.fehlend || []).filter(p => p.status !== 'erledigt');
+const hzWarte = ms => new Promise(r => setTimeout(r, ms));
+
+async function hzFehlendLaden() {
+  if (!srvOk() || HZ.laden) return;
+  HZ.laden = true;
+  try { const j = await srv('fehlend', {}); HZ.fehlend = j.liste || []; }
+  catch (e) { HZ.status = /Unbekannter Befehl/.test(e.message) ? 'Der Server muss noch aktualisiert werden (neue Version bereitstellen).' : e.message; HZ.fehlend = HZ.fehlend || []; }
+  HZ.laden = false;
+  if (location.hash.startsWith('#/hinzu') && $('#modal').hidden) route();
+}
+
+function viewHinzu() {
+  if (!srvOk()) return `<h1>Belege hinzufügen</h1><div class="empty">Dafür muss zuerst der Abgleich eingerichtet sein (Einstellungen › Abgleich Handy ↔ PC).</div>`;
+  if (!HZ.fehlend && !HZ.laden) setTimeout(hzFehlendLaden, 0);
+  if (!EIN.liste && !EIN.laden && !EIN.err) setTimeout(() => einLaden(), 0);
+  const offen = hzOffen().sort((a, b) => String(a.datum).localeCompare(String(b.datum)));
+  const erl = (HZ.fehlend || []).filter(p => p.status === 'erledigt').sort((a, b) => String(b.erledigtAm || '').localeCompare(String(a.erledigtAm || '')));
+  const summe = offen.filter(p => num(p.betrag) > 0).reduce((s2, p) => s2 + num(p.betrag), 0);
+  const zeile = p => {
+    const b = p.belegId && (EIN.liste || []).find(x => x.id === p.belegId);
+    return `<tr><td class="mono">${dde(p.datum)}</td><td class="hide-m small">${esc(p.konto || '')}</td><td>${esc(p.text)}${p.hinweis ? `<div class="small muted">${esc(p.hinweis)}</div>` : ''}${p.notiz ? `<div class="small">Notiz: ${esc(p.notiz)}</div>` : ''}</td><td class="r mono">${eur(num(p.betrag))}</td>
+    <td style="white-space:nowrap">${p.status === 'erledigt'
+      ? `${b ? `<a href="#/hinzu" class="btn sm" data-act="hz-beleg" data-id="${esc(b.id)}">Beleg</a> ` : '<span class="chip bezahlt">erledigt</span> '}<button class="btn sm" data-act="hz-posten-offen" data-id="${esc(p.id)}">wieder offen</button>`
+      : `<button class="btn sm pri" data-act="hz-posten-beleg" data-id="${esc(p.id)}">Beleg dazu</button> <button class="btn sm" data-act="hz-posten-erledigt" data-id="${esc(p.id)}">erledigt</button>`}</td></tr>`;
+  };
+  return `<h1>Belege hinzufügen</h1>
+  <label class="dropzone" id="hzdrop"><input type="file" id="hzfile" multiple accept="application/pdf,image/*,.xml,.pdf" data-act="hz-dateien" hidden>
+    <b>Dateien hierher ziehen oder hier tippen</b><br><span class="small muted">PDF, Foto oder E-Rechnung (XML) – auch mehrere auf einmal</span></label>
+  <div class="bar"><label class="btn">📷 Foto aufnehmen<input type="file" accept="image/*" capture="environment" data-act="hz-dateien" hidden></label><span class="grow"></span></div>
+  ${HZ.status ? `<div class="banner">${esc(HZ.status)}</div>` : ''}
+  <p class="small muted">Nach dem Hochladen liest die App Lieferant, Datum und Betrag aus und fragt dich, was es ist. Dann legt sie den Beleg automatisch in Google Drive › KUHTIQ Belege › Eingangsbelege ab${FS.ok ? ' und gleich auch im OneDrive-Ordner' : ' – und im OneDrive-Ordner, sobald die App am PC geöffnet ist'}. Doppelte Belege erkennt sie.</p>
+  <div class="bar" style="margin-top:18px"><h2 style="margin:0">Fehlende Belege</h2><span class="grow"></span><button class="btn sm" data-act="hz-posten-neu">+ Posten</button></div>
+  <p class="small muted" style="margin-top:0">Buchungen von Konto oder Amex, zu denen der Beleg noch fehlt. Mit „Beleg dazu“ hochladen – dann ist der Posten erledigt. „erledigt“ ohne Beleg z. B. für Eigenbelege oder wenn Frau Hollmann ihn schon hat.</p>
+  ${!HZ.fehlend ? `<div class="empty">${HZ.laden ? 'Wird geladen …' : 'Noch nichts geladen.'}</div>` : offen.length ? `<table class="list"><thead><tr><th>Datum</th><th class="hide-m">Konto</th><th>Buchung</th><th class="r">Betrag</th><th></th></tr></thead><tbody>${offen.map(zeile).join('')}</tbody></table>
+  <p class="small muted">${offen.length} offen · Ausgaben ohne Beleg: <b>${eur(summe)}</b></p>` : '<div class="empty">Keine fehlenden Belege – alles da.</div>'}
+  ${erl.length ? `<p><button class="btn sm" data-act="hz-erledigte">${HZ.zeigeErledigt ? 'Erledigte ausblenden' : `Erledigte anzeigen (${erl.length})`}</button></p>${HZ.zeigeErledigt ? `<table class="list"><tbody>${erl.map(zeile).join('')}</tbody></table>` : ''}` : ''}`;
+}
+
+// Passenden fehlenden Posten zum Beleg suchen (Betrag, Name, Datum).
+function hzPunkte(e, p) {
+  let s = 0;
+  if (e.betrag !== null && e.betrag !== undefined && e.betrag !== '' && Math.abs(Math.abs(num(e.betrag)) - Math.abs(num(p.betrag))) < 0.011) s += 100;
+  const w = norm(e.lieferant).split(/[^a-z0-9äöüß]+/).filter(x => x.length > 2 && !['gmbh', 'ltd', 'llc', 'the', 'und'].includes(x));
+  if (w.some(x => norm(p.text).includes(x))) s += 40;
+  const d = Math.abs((new Date(e.datum) - new Date(p.datum)) / 864e5);
+  if (isFinite(d) && d <= 20) s += 20 - d;
+  return s;
+}
+
+async function hzHochladen(files) {
+  if (HZ.laeuft) return toast('Bitte warten, es wird noch hochgeladen.', true);
+  HZ.laeuft = true;
+  const vorPosten = HZ.posten; HZ.posten = '';
+  const dop = [], fehl = []; let ok = 0;
+  try {
+    for (const [i, f] of files.entries()) {
+      HZ.status = `Lade ${i + 1} von ${files.length}: ${f.name} … (Texterkennung dauert einige Sekunden)`; route();
+      let j;
+      try { j = await srv('nachtrag', { name: f.name, typ: f.type || (/\.xml$/i.test(f.name) ? 'application/xml' : 'application/pdf'), b64: bytesB64(new Uint8Array(await f.arrayBuffer())), bezahlt: false }); }
+      catch (err) { fehl.push(`${f.name}: ${err.message}`); continue; }
+      EIN.liste = j.liste; einBadge();
+      if (j.doppelt) { dop.push(`${f.name} → schon vorhanden (${j.doppelt.lieferant}, ${dde(j.doppelt.datum)})`); continue; }
+      HZ.status = `Beleg ${i + 1} von ${files.length}: bitte angeben, was es ist.`; route();
+      if (await hzFragen(j.eintrag, f, i === 0 ? vorPosten : '', `${i + 1} von ${files.length}`)) ok++;
+    }
+  } finally { HZ.laeuft = false; }
+  HZ.status = ''; route();
+  toast(`${ok} Beleg${ok === 1 ? '' : 'e'} abgelegt${dop.length ? `, ${dop.length} schon vorhanden` : ''}${fehl.length ? `, ${fehl.length} Fehler` : ''}.`, !!fehl.length);
+  if (dop.length || fehl.length) alert([...dop, ...fehl].join('\n'));
+}
+
+// Dialog „Was ist das?“ – liefert true, wenn abgelegt.
+async function hzFragen(e, file, postenVor, zaehler) {
+  const offen = hzOffen().map(p => ({ p, s: hzPunkte(e, p) })).sort((a, b) => b.s - a.s);
+  const best = postenVor ? offen.find(x => x.p.id === postenVor) : (offen[0] && offen[0].s >= 100 ? offen[0] : null);
+  const z = e.zahlung || {};
+  const wasV = best ? 'nachzuegler' : !istBeleg(e) ? 'info' : z.status === 'bezahlt' ? 'bezahlt' : z.status === 'automatisch' ? 'lastschrift' : 'offen';
+  const typV = (best && best.p.typ) || e.typVorschlag || '';
+  const url = URL.createObjectURL(file);
+  const prev = /pdf/.test(file.type) || /\.pdf$/i.test(file.name) ? `<iframe src="${url}"></iframe>` : /image/.test(file.type) ? `<img src="${url}" alt="Beleg" style="max-width:100%">` : '<div class="empty">E-Rechnung (XML) – das Original wird unverändert aufbewahrt.</div>';
+  let ergebnis = false, fertig = false;
+  const cb = async act => {
+    const fd = Object.fromEntries(new FormData($('#hzf')));
+    const was = fd.was;
+    if (act === 'aussortiert') {
+      try { const j = await srv('eingangSetzen', { id: e.id, status: 'aussortiert' }); EIN.liste = j.liste; einBadge(); fertig = true; return true; } catch (err) { toast('Fehlgeschlagen: ' + err.message, true); return false; }
+    }
+    if (act !== 'ok') return false;
+    const posten = was === 'nachzuegler' ? (HZ.fehlend || []).find(p => p.id === fd.posten) : null;
+    if (was === 'nachzuegler' && !posten) { toast('Bitte den passenden fehlenden Posten wählen.', true); return false; }
+    const art = was === 'info' ? 'info' : (e.art === 'gutschrift' ? 'gutschrift' : 'rechnung');
+    if (!['info', 'spaeter'].includes(was) && !fd.typ) { toast('Bitte einen Belegtyp wählen.', true); return false; }
+    const betrag = String(fd.betrag).trim() === '' ? null : num(fd.betrag);
+    const zst = { nachzuegler: 'bezahlt', offen: 'offen', bezahlt: 'bezahlt', lastschrift: 'automatisch', datev: 'bezahlt' }[was];
+    const zahlung = zst ? { ...z, status: zst, faellig: was === 'offen' ? (fd.faellig || z.faellig || '') : (z.faellig || ''), empfaenger: fd.lieferant.trim() || e.lieferant, quelle: 'geprueft' } : undefined;
+    if (zahlung && posten) { zahlung.konto = /amex/i.test(posten.konto) ? 'Amex' : zahlKonten()[0]; zahlung.bezahltAm = posten.datum; zahlung.bezahltBetrag = Math.abs(num(posten.betrag)); }
+    else if (zahlung && zst === 'bezahlt' && !zahlung.bezahltAm) zahlung.bezahltAm = fd.datum || e.datum;
+    const daten = { id: e.id, status: was === 'spaeter' ? 'neu' : was === 'datev' ? 'hochgeladen' : 'geprueft', typ: fd.typ, lieferant: fd.lieferant.trim() || e.lieferant, datum: fd.datum || e.datum, betrag, waehrung: e.waehrung || 'EUR', rnr: fd.rnr.trim(), art, notiz: fd.notiz, zahlung: art === 'rechnung' && was !== 'spaeter' ? zahlung : undefined, posten: posten ? posten.id : undefined, hochgeladenAm: was === 'datev' ? today() : undefined };
+    const knopf = $('#modal [data-m="ok"]'); if (knopf) { knopf.disabled = true; knopf.textContent = 'Lege ab …'; }
+    try {
+      const j = await srv('eingangSetzen', daten);
+      EIN.liste = j.liste; if (j.fehlend) HZ.fehlend = j.fehlend; einBadge();
+      if (FS.ok) await odAblegen(j.eintrag, file);
+      toast(was === 'spaeter' ? 'Liegt im Eingang unter „Zu prüfen“.' : `Abgelegt als „${j.eintrag.dateiname}“${posten ? ' – Posten erledigt' : ''}.`);
+      ergebnis = was !== 'spaeter'; fertig = true; return true;
+    } catch (err) { toast('Ablegen fehlgeschlagen: ' + err.message, true); if (knopf) { knopf.disabled = false; knopf.textContent = 'Ablegen'; } return false; }
+  };
+  modal(`<div class="bar" style="margin-bottom:8px"><h2 style="margin:0">Neuer Beleg ${esc(zaehler)}</h2><span class="grow"></span><span class="small muted">${esc(file.name)}</span></div>
+  <div class="einbox"><div class="einprev">${prev}</div>
+  <form class="grid" id="hzf" style="align-content:start">
+    ${e.dublette ? (() => { const d = (EIN.liste || []).find(x => x.id === e.dublette); return `<div class="banner" style="background:#fbecd0;border-color:#e8c98a">Möglicherweise doppelt${d ? `: schon vorhanden als ${esc(d.lieferant)} ${esc(einRnr(d))} vom ${dde(d.datum)}` : ''}. Dann „Aussortieren“.</div>`; })() : ''}
+    <div><label>Was ist das?</label><div class="hzwas">${HZ_WAS.map(([k, t, h]) => `<label><input type="radio" name="was" value="${k}" ${k === wasV ? 'checked' : ''}><span>${t}<small>${h}</small></span></label>`).join('')}</div></div>
+    <div id="hzpostenbox"><label>Zu welchem fehlenden Posten?</label><select name="posten"><option value="">– bitte wählen –</option>${offen.map(({ p, s }) => `<option value="${esc(p.id)}" ${best && best.p.id === p.id ? 'selected' : ''}>${dde(p.datum)} · ${esc(p.text)} · ${eur(num(p.betrag))}${s >= 100 ? ' ✓ Betrag passt' : ''}</option>`).join('')}</select>${offen.length ? '' : '<div class="small muted">Keine offenen Posten vorhanden.</div>'}</div>
+    <div id="hztypbox"><label>Belegtyp (für DATEV)</label><select name="typ"><option value="">– bitte wählen –</option>${einTypen().map(t => `<option ${t === typV ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select><div class="small muted" id="hztyphilfe" style="margin-top:3px"></div></div>
+    <div class="grid g2"><div><label>Lieferant</label><input name="lieferant" value="${esc(e.lieferant)}"></div><div><label>Rechnungsnummer</label><input name="rnr" value="${esc(einRnr(e))}"></div></div>
+    <div class="grid g2"><div><label>Belegdatum</label><input type="date" name="datum" value="${esc(e.datum)}"></div><div><label>Betrag brutto ${e.waehrung === 'USD' ? '(USD)' : '€'}</label><input name="betrag" inputmode="decimal" value="${e.betrag === null || e.betrag === undefined ? '' : fmt(e.betrag)}"></div></div>
+    <div id="hzfaelligbox"><label>Fällig am</label><input type="date" name="faellig" value="${esc(z.faellig || '')}"><div class="small muted" style="margin-top:3px">IBAN und Skonto liest die App aus der Rechnung – ändern kannst du sie später im Eingang.</div></div>
+    <div><label>Notiz (optional)</label><input name="notiz" value=""></div>
+    <div class="small muted">Wird automatisch die Ablage in Google Drive${FS.ok ? ' und OneDrive' : ''}.</div>
+  </form></div>
+  <div class="actions"><button class="btn danger" data-m="aussortiert" style="margin-right:auto">Aussortieren</button><button class="btn pri" data-m="ok">Ablegen</button></div>`, cb, true);
+  const f = $('#hzf');
+  const umschalten = () => {
+    const was = (f.querySelector('[name=was]:checked') || {}).value;
+    $('#hzpostenbox').hidden = was !== 'nachzuegler';
+    $('#hztypbox').hidden = ['info', 'spaeter'].includes(was);
+    $('#hzfaelligbox').hidden = was !== 'offen';
+    const p = was === 'nachzuegler' && (HZ.fehlend || []).find(x => x.id === f.posten.value);
+    if (p && p.typ && !f.typ.value) f.typ.value = p.typ;
+    $('#hztyphilfe').textContent = EIN_TYPEN_HILFE[f.typ.value] || '';
+  };
+  f.addEventListener('change', umschalten); umschalten();
+  // warten, bis der Dialog zu ist (auch bei Klick daneben / Esc)
+  while (!fertig && !$('#modal').hidden && MODALCB === cb) await hzWarte(300);
+  URL.revokeObjectURL(url);
+  return ergebnis;
+}
+
+function hzPostenErledigt(id) {
+  const p = (HZ.fehlend || []).find(x => x.id === id); if (!p) return;
+  modal(`<h2>Ohne Beleg erledigt</h2><p class="small">${dde(p.datum)} · ${esc(p.text)} · ${eur(num(p.betrag))}</p>
+  <form class="grid" id="hzerf"><div><label>Notiz (z. B. „Eigenbeleg“, „liegt Frau Hollmann vor“)</label><input name="notiz" value="${esc(p.notiz || '')}"></div></form>
+  <div class="actions"><button class="btn" data-m="close">Abbrechen</button><button class="btn pri" data-m="ok">Als erledigt markieren</button></div>`, async act => {
+    if (act !== 'ok') return true;
+    try { const j = await srv('fehlend', { setzen: { id, status: 'erledigt', notiz: $('#hzerf [name=notiz]').value.trim(), erledigtAm: today() } }); HZ.fehlend = j.liste; route(); return true; }
+    catch (err) { toast('Fehlgeschlagen: ' + err.message, true); return false; }
+  });
+}
+function hzPostenForm() {
+  modal(`<h2>Fehlenden Posten anlegen</h2>
+  <form class="grid" id="hzpf"><div class="grid g2"><div><label>Datum</label><input type="date" name="datum" value="${today()}"></div><div><label>Konto</label><select name="konto">${['Amex', 'KSK Giro', 'PayPal', 'Bar', 'Sonstiges'].map(k => `<option>${k}</option>`).join('')}</select></div></div>
+  <div><label>Buchung / Empfänger</label><input name="text"></div>
+  <div class="grid g2"><div><label>Betrag €</label><input name="betrag" inputmode="decimal"></div><div><label>Belegtyp</label><select name="typ"><option value="">–</option>${einTypen().map(t => `<option>${esc(t)}</option>`).join('')}</select></div></div>
+  <div><label>Hinweis (optional)</label><input name="hinweis"></div></form>
+  <div class="actions"><button class="btn" data-m="close">Abbrechen</button><button class="btn pri" data-m="ok">Anlegen</button></div>`, async act => {
+    if (act !== 'ok') return true;
+    const fd = Object.fromEntries(new FormData($('#hzpf')));
+    if (!fd.text.trim()) { toast('Bitte die Buchung angeben.', true); return false; }
+    try { const j = await srv('fehlend', { neu: [{ datum: fd.datum, konto: fd.konto, text: fd.text.trim(), betrag: num(fd.betrag), typ: fd.typ, hinweis: fd.hinweis.trim(), quelle: 'manuell' }] }); HZ.fehlend = j.liste; route(); return true; }
+    catch (err) { toast('Fehlgeschlagen: ' + err.message, true); return false; }
+  });
+}
+document.addEventListener('dragover', ev => { const d = ev.target.closest && ev.target.closest('#hzdrop'); if (d) { ev.preventDefault(); d.classList.add('over'); } });
+document.addEventListener('dragleave', ev => { const d = ev.target.closest && ev.target.closest('#hzdrop'); if (d) d.classList.remove('over'); });
+document.addEventListener('drop', ev => { const d = ev.target.closest && ev.target.closest('#hzdrop'); if (!d) return; ev.preventDefault(); d.classList.remove('over'); const fs = [...(ev.dataTransfer.files || [])]; if (fs.length) hzHochladen(fs); });
+
+// ---------- OneDrive-Spiegel der Eingangsbelege (gleiche Ordner wie Google Drive) ----------
+function einPfad(e) {
+  if (!e || !e.dateiname) return null;
+  if (e.status === 'hochgeladen') return ['Eingangsbelege', '3 Hochgeladen', String(e.datum).slice(0, 4), hzQuartal(e.datum), e.typ || 'Ohne Typ', e.dateiname];
+  if (e.status === 'geprueft') return istBeleg(e) ? ['Eingangsbelege', '2 Bereit für DATEV', e.typ, e.dateiname] : ['Eingangsbelege', '4 Info & Korrespondenz', hzSauber(e.lieferant) || 'Unbekannt', e.dateiname];
+  return null;
+}
+async function odOrdner(parts) { let d = FS.handle; for (const p of parts) d = await d.getDirectoryHandle(p); return d; }
+async function odGibts(parts) { try { await (await odOrdner(parts.slice(0, -1))).getFileHandle(parts[parts.length - 1]); return true; } catch { return false; } }
+async function odLoeschen(parts) { try { await (await odOrdner(parts.slice(0, -1))).removeEntry(parts[parts.length - 1]); } catch { } }
+async function odAblegen(e, blob) {
+  const p = einPfad(e); if (!FS.ok || !p) return;
+  try {
+    await writePath(p, blob);
+    const map = (await kvGet('odSpiegel')) || {}; if (map[e.id] && map[e.id] !== p.join('/')) await odLoeschen(map[e.id].split('/'));
+    map[e.id] = p.join('/'); await kvSet('odSpiegel', map);
+  } catch (err) { toast('OneDrive-Ablage fehlgeschlagen: ' + err.message, true); }
+}
+let ODLAUF = false;
+async function oneDriveSpiegeln() {
+  if (!FS.ok || !srvOk() || !EIN.liste || ODLAUF) return;
+  ODLAUF = true; let n = 0;
+  try {
+    const map = (await kvGet('odSpiegel')) || {}; let geaendert = false;
+    for (const e of EIN.liste) {
+      const p = einPfad(e), key = p ? p.join('/') : '';
+      if ((map[e.id] || '') === key) continue;
+      if (map[e.id]) await odLoeschen(map[e.id].split('/'));
+      if (e.status === 'hochgeladen' && e.typ) await odLoeschen(['Eingangsbelege', '2 Bereit für DATEV', e.typ, e.dateiname]);
+      if (!key) { delete map[e.id]; geaendert = true; continue; }
+      if (!(await odGibts(p))) {
+        if (n >= 10) continue; // Rest beim nächsten Lauf
+        const j = await srv('eingangDatei', { id: e.id });
+        await writePath(p, new Blob([Uint8Array.from(atob(j.b64), c => c.charCodeAt(0))], { type: j.typ })); n++;
+      }
+      map[e.id] = key; geaendert = true;
+    }
+    if (geaendert) await kvSet('odSpiegel', map);
+    if (n) toast(`${n} Eingangsbeleg${n === 1 ? '' : 'e'} im OneDrive-Ordner abgelegt.`);
+  } catch (err) { console.warn('OneDrive-Spiegel', err); }
+  finally { ODLAUF = false; }
+  if (n >= 10) setTimeout(oneDriveSpiegeln, 2000);
+}
+
 // ---------- Zu zahlen (Eingangsrechnungen) ----------
 const WTAGE = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
 const zahlKonten = () => ((S().zahlen || {}).konten && S().zahlen.konten.length ? S().zahlen.konten : ['Kreissparkasse', 'Amex', 'PayPal', 'Bar', 'Sonstiges']);
@@ -1112,6 +1353,7 @@ function route() {
   else if (view === 'zahlungen') app.innerHTML = viewZahlungen();
   else if (view === 'uebersicht') app.innerHTML = viewUebersicht();
   else if (view === 'eingang') app.innerHTML = viewEingang();
+  else if (view === 'hinzu') app.innerHTML = viewHinzu();
   else if (view === 'suche') { app.innerHTML = viewSuche(); }
   else if (view === 'zahlen') app.innerHTML = viewZahlen();
   if (FS.supported && !FS.ok) app.insertAdjacentHTML('afterbegin', `<div class="banner" style="background:#f6dedb;border-color:#e3b3ad"><b>Achtung:</b> Daten und PDFs werden gerade <b>nicht</b> im OneDrive-Ordner gespeichert${FS.handle ? ` (Ordner „${esc(FS.handle.name)}“ ist nicht freigegeben)` : ''}.<button class="btn pri sm" data-act="${FS.handle ? 'folder' : 'folder-new'}">${FS.handle ? 'Ordner verbinden' : 'OneDrive-Ordner wählen'}</button></div>`);
@@ -1658,6 +1900,7 @@ document.addEventListener('change', async e => {
   if (el.dataset.act === 'z-ausw') { ZAUSW = ZAUSW || new Set(); el.checked ? ZAUSW.add(el.dataset.id) : ZAUSW.delete(el.dataset.id); return; }
   if (el.dataset.act === 'z-tag' || el.dataset.act === 'z-mail' || el.dataset.act === 'z-kal') { const z = { ...(S().zahlen || {}) }; if (el.dataset.act === 'z-tag') z.tag = num(el.value); if (el.dataset.act === 'z-mail') z.mail = el.value === '1'; if (el.dataset.act === 'z-kal') z.kalender = el.value === '1'; S().zahlen = z; await save(); await zahlEinstellungenSenden(true); toast('Gespeichert'); return; }
   if (el.id === 'zkonten') { S().zahlen = { ...(S().zahlen || {}), konten: el.value.split('\n').map(x => x.trim()).filter(Boolean) }; await save(); toast('Konten gespeichert'); return; }
+  if (el.dataset.act === 'hz-dateien') { const fs = [...(el.files || [])]; el.value = ''; if (fs.length) hzHochladen(fs); return; }
   if (el.dataset.act === 'ein-ausw') { el.checked ? EINAUSW.add(el.dataset.id) : EINAUSW.delete(el.dataset.id); return; }
   if (el.id === 'einignorieren') { try { const j = await srv('ignorieren', { liste: el.value.split('\n').map(x => x.trim()).filter(Boolean) }); EIN.ignorieren = j.ignorieren; toast('Gespeichert – diese Absender werden ab jetzt ignoriert.'); } catch (err) { toast('Speichern fehlgeschlagen: ' + err.message, true); } return; }
   if (el.id === 'eintypen') { S().eingang = { ...(S().eingang || {}), typen: el.value.split('\n').map(x => x.trim()).filter(Boolean) }; await save(); toast('Belegtypen gespeichert'); return; }
@@ -1716,8 +1959,14 @@ document.addEventListener('click', async e => {
       case 'ein-ausw': return;
       case 'ein-alle': { const ids = (EIN.liste || []).filter(x => x.status === 'geprueft' && istBeleg(x)).map(x => x.id); EINAUSW = EINAUSW.size >= ids.length ? new Set() : new Set(ids); return route(); }
       case 'ein-hoch': return einHochgeladen();
-      case 'ein-hoch-zurueck': { if (!confirm('Beleg zurück nach „Bereit für DATEV“?')) return; const j = await srv('hochgeladen', { ids: [btn.dataset.id], zurueck: true }); EIN.liste = j.liste; closeModal(); route(); toast('Zurück in „Bereit für DATEV“.'); return; }
-      case 'ein-nachtrag': return einNachtragForm();
+      case 'ein-hoch-zurueck': { if (!confirm('Beleg zurück nach „Bereit für DATEV“?')) return; const j = await srv('hochgeladen', { ids: [btn.dataset.id], zurueck: true }); EIN.liste = j.liste; closeModal(); route(); setTimeout(oneDriveSpiegeln, 300); toast('Zurück in „Bereit für DATEV“.'); return; }
+      case 'ein-nachtrag': location.hash = '#/hinzu'; return;
+      case 'hz-posten-beleg': { HZ.posten = btn.dataset.id; $('#hzfile')?.click(); return; }
+      case 'hz-posten-erledigt': return hzPostenErledigt(btn.dataset.id);
+      case 'hz-posten-offen': { const j = await srv('fehlend', { setzen: { id: btn.dataset.id, status: 'offen', belegId: '', erledigtAm: '' } }); HZ.fehlend = j.liste; return route(); }
+      case 'hz-posten-neu': return hzPostenForm();
+      case 'hz-erledigte': { HZ.zeigeErledigt = !HZ.zeigeErledigt; return route(); }
+      case 'hz-beleg': { e.preventDefault(); return einOeffnen(btn.dataset.id); }
       case 'sync': { if (!srvOk()) { location.hash = '#/einstellungen'; return; } const ok = await syncNow(); toast(ok ? 'Abgleich fertig – Handy und PC sind auf demselben Stand.' : 'Abgleich nicht möglich: ' + SYNC.err, !ok); return; }
       case 'srv-verbinden': return srvVerbinden($('#srvcode').value);
       case 'srv-url': { const u = $('#srvurl').value.trim().replace(/[?#].*$/, ''); if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(u)) return toast('Bitte die Web-App-URL einfügen (endet auf /exec).', true); const k = await kvGet('serverKeyNeu'); if (!k) return toast('Bitte zuerst den Server-Code kopieren (Schritt 2).', true); return srvVerbinden(u + '#' + k); }
