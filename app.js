@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.15.0';
+const APPVERSION = '1.16.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -172,6 +172,9 @@ const APP = 'https://kuhtiq.github.io/belege/#/eingang';
 const EIN = ['Eingangsbelege'];
 const ST = { neu: '1 Zu prüfen', geprueft: '2 Bereit für DATEV', hochgeladen: '3 Hochgeladen', aussortiert: '0 Aussortiert' };
 
+// Einmalig ausführen (oben „Ausführen“): richtet das automatische Einsammeln alle 15 Minuten ein.
+function einrichten() { triggerPruefen(); sammelnIntern(true); }
+
 function doGet() { return ContentService.createTextOutput('KUHTIQ Belege Server läuft.'); }
 
 function doPost(e) {
@@ -180,8 +183,8 @@ function doPost(e) {
   if (r.key !== SCHLUESSEL) return aus({ ok: false, err: 'Falscher Schlüssel' });
   const lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
-    triggerPruefen();
-    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 2 });
+    try { triggerPruefen(); } catch (x) { }
+    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 3 });
     if (r.cmd === 'get') { const f = datei(r.pfad); return aus({ ok: true, data: f ? f.getBlob().getDataAsString('UTF-8') : null, ver: ver(r.pfad) }); }
     if (r.cmd === 'put') {
       if (r.ver !== undefined && r.ver !== ver(r.pfad)) return aus({ ok: false, konflikt: true });
@@ -262,7 +265,7 @@ function sammelnIntern(melden) {
   const an = POSTFAECHER.map(p => 'to:' + p + '@' + DOMAIN);
   const q = 'after:' + abDatum().replace(/-/g, '/') + ' -in:trash -in:spam -in:chats (' + an[0] + ' OR ((' + an.slice(1).join(' OR ') + ') ' + kw + ' -from:' + DOMAIN + '))';
   const threads = GmailApp.search(q, 0, 100), neu = [], tz = 'Europe/Berlin';
-  let label = GmailApp.getUserLabelByName('KUHTIQ Belege/erfasst') || GmailApp.createLabel('KUHTIQ Belege/erfasst');
+  const label = lbl('KUHTIQ Belege/Zu prüfen');
   for (const th of threads) {
     for (const m of th.getMessages()) {
       if (bekannt.has(m.getId()) || m.getDate() < new Date(abDatum())) continue;
@@ -272,11 +275,11 @@ function sammelnIntern(melden) {
       let atts = m.getAttachments({ includeInlineImages: false }).filter(a => /pdf/i.test(a.getContentType()) || /\.pdf$/i.test(a.getName()) || (/image\/(jpe?g|png)/i.test(a.getContentType()) && a.getSize() > 30000));
       let blobs = atts.map(a => a.copyBlob().setName(a.getName()));
       if (!blobs.length) blobs = [Utilities.newBlob('<html><head><meta charset="utf-8"></head><body><p style="font:12px Arial;color:#555">Von: ' + esc(von) + '<br>An: ' + esc(m.getTo()) + '<br>Datum: ' + m.getDate() + '<br>Betreff: ' + esc(m.getSubject()) + '</p><hr>' + m.getBody() + '</body></html>', 'text/html', 'mail.html').getAs('application/pdf').setName('E-Mail ' + m.getSubject() + '.pdf')];
-      const text = m.getSubject() + '\n' + m.getPlainBody(), bet = betragRaten(text);
+      const text = m.getSubject() + '\n' + m.getPlainBody(), bet = betragRaten(text), rnr = rnrRaten(text);
       blobs.forEach((b, i) => {
         const fname = sauber(dat + ' ' + lief + ' - ' + b.getName()).slice(0, 150);
         const f = ordner([...EIN, ST.neu], true).createFile(b.setName(fname.replace(/(\.pdf)?$/i, /\.pdf$/i.test(b.getName()) || /pdf/.test(b.getContentType()) ? '.pdf' : '')));
-        const e2 = { id: m.getId() + '-' + i, msg: m.getId(), thread: th.getId(), datum: dat, von: von, lieferant: lief, betreff: m.getSubject(), postfach: pf + '@' + DOMAIN, datei: f.getId(), dateiname: f.getName(), betrag: bet.betrag, waehrung: bet.waehrung, status: 'neu', typ: '', nr: '', notiz: '', erfasst: new Date().toISOString() };
+        const e2 = { id: m.getId() + '-' + i, msg: m.getId(), thread: th.getId(), datum: dat, von: von, lieferant: lief, betreff: m.getSubject(), postfach: pf + '@' + DOMAIN, datei: f.getId(), dateiname: f.getName(), betrag: bet.betrag, waehrung: bet.waehrung, rnr: rnr, status: 'neu', typ: '', nr: '', notiz: '', erfasst: new Date().toISOString() };
         liste.push(e2); neu.push(e2);
       });
       bekannt.add(m.getId());
@@ -296,7 +299,7 @@ function sammelnIntern(melden) {
 function setzen(r) {
   const liste = register(), e2 = liste.find(x => x.id === r.id);
   if (!e2) throw new Error('Beleg nicht gefunden');
-  ['lieferant', 'datum', 'betrag', 'waehrung', 'typ', 'notiz'].forEach(k => { if (r[k] !== undefined) e2[k] = r[k]; });
+  ['lieferant', 'datum', 'betrag', 'waehrung', 'typ', 'notiz', 'rnr'].forEach(k => { if (r[k] !== undefined) e2[k] = r[k]; });
   const status = r.status || e2.status, f = DriveApp.getFileById(e2.datei);
   if (status === 'geprueft') {
     if (!e2.typ) throw new Error('Bitte einen Belegtyp wählen');
@@ -308,6 +311,7 @@ function setzen(r) {
   else if (status === 'neu') f.moveTo(ordner([...EIN, ST.neu], true));
   e2.status = status; e2.dateiname = f.getName(); e2.geaendert = new Date().toISOString();
   registerSpeichern(liste);
+  try { mailAblegen(e2, liste); } catch (x) { }
   return e2;
 }
 function lieferant(von) {
@@ -325,6 +329,23 @@ function betragRaten(t) {
 function zahlLesen(s) { s = s.replace(/[\s']/g, ''); if (/,\d{2}$/.test(s)) s = s.replace(/\./g, '').replace(',', '.'); else s = s.replace(/,/g, ''); return Math.round(parseFloat(s) * 100) / 100; }
 function sauber(s) { return String(s).replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim(); }
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+function lbl(n) { return GmailApp.getUserLabelByName(n) || GmailApp.createLabel(n); }
+// Erledigte Belege: Mail aus dem Posteingang nehmen (archivieren) und unter „KUHTIQ Belege/Erledigt“ ablegen – nichts wird gelöscht.
+function mailAblegen(e2, liste) {
+  const th = GmailApp.getMessageById(e2.msg).getThread();
+  const offen = liste.some(x => x.thread === th.getId() && x.status === 'neu');
+  if (offen) { th.addLabel(lbl('KUHTIQ Belege/Zu prüfen')); return; }
+  th.removeLabel(lbl('KUHTIQ Belege/Zu prüfen'));
+  const alt = GmailApp.getUserLabelByName('KUHTIQ Belege/erfasst'); if (alt) th.removeLabel(alt);
+  th.addLabel(lbl('KUHTIQ Belege/Erledigt'));
+  th.moveToArchive();
+}
+function rnrRaten(t) {
+  const re = /(?:rechnungs?\s*(?:nummer|nr\.?|no\.?)|rechnung|invoice\s*(?:number|no\.?|#)?|beleg\s*(?:nummer|nr\.?)|receipt\s*(?:number|#)?|bill\s*(?:number|#))\s*[:#]?\s*(?:nr\.?\s*)?([A-Z0-9][A-Z0-9\-\/\.]{3,30})/i;
+  const m = t.match(re);
+  return m && /\d/.test(m[1]) ? m[1].replace(/[.\-\/]+$/, '') : '';
+}
 `;
 let SRV = null;
 const SYNC = { state: 'aus', last: null, err: '', busy: null, timer: null };
@@ -468,6 +489,10 @@ window.addEventListener('online', () => { if (srvOk()) syncNow(); });
 const EIN = { liste: null, laden: false, err: '', filter: 'neu', ab: '', zeit: 0 };
 const EIN_TYPEN_STD = ['Wareneinkauf', 'Betriebsausgabe', 'Software & Abos', 'Versand & Porto', 'Werbung & Marketing', 'Reisekosten', 'Eigenbedarf', 'Sonstiges'];
 const einTypen = () => (S().eingang && S().eingang.typen && S().eingang.typen.length ? S().eingang.typen : EIN_TYPEN_STD);
+const RNR_RE = /(?:rechnungs?\s*(?:nummer|nr\.?|no\.?)|rechnung|invoice\s*(?:number|no\.?|#)?|beleg\s*(?:nummer|nr\.?)|receipt\s*(?:number|#)?|bill\s*(?:number|#))\s*[:#]?\s*(?:nr\.?\s*)?([A-Z0-9][A-Z0-9\-\/\.]{3,30})/i;
+const einRnr = e => { if (e.rnr) return e.rnr; const m = String(e.betreff || '').match(RNR_RE); return m && /\d/.test(m[1]) ? m[1].replace(/[.\-\/]+$/, '') : ''; };
+const einMail = e => ((String(e.von).match(/<([^>]+)>/) || [, e.von])[1] || '').toLowerCase().trim();
+let EINQ = '';
 const einBetrag = e => e.betrag === null || e.betrag === undefined || e.betrag === '' ? '–' : (e.waehrung === 'USD' ? '$ ' + fmt(e.betrag) : eur(e.betrag));
 async function einLaden(sammeln) {
   if (!srvOk() || EIN.laden) return;
@@ -485,10 +510,12 @@ function viewEingang() {
   if (!srvOk()) return `<h1>Eingangsbelege</h1><div class="empty">Dafür muss zuerst der Abgleich eingerichtet sein (Einstellungen › Abgleich Handy ↔ PC).</div>`;
   if (!EIN.liste && !EIN.laden && !EIN.err) setTimeout(() => einLaden(), 0);
   const l = EIN.liste || [], f = EIN.filter, cnt = st => l.filter(e => e.status === st).length;
-  const rows = l.filter(e => f === 'alle' || e.status === f).sort((a, b) => (b.datum + b.erfasst).localeCompare(a.datum + a.erfasst));
+  const qn = norm(EINQ);
+  const rows = l.filter(e => (f === 'alle' || e.status === f) && (!qn || norm([e.lieferant, e.betreff, einRnr(e), e.dateiname, e.notiz, e.typ, fmt(e.betrag), dde(e.datum)].join(' ')).includes(qn))).sort((a, b) => (b.datum + b.erfasst).localeCompare(a.datum + a.erfasst));
   const sum = rows.filter(e => e.waehrung !== 'USD').reduce((s2, e) => s2 + num(e.betrag), 0);
   const chip = e => e.status === 'geprueft' ? `<span class="chip bezahlt">${esc(e.typ)} ${String(e.nr).padStart(3, '0')}</span>` : e.status === 'hochgeladen' ? `<span class="chip abgerechnet">bei DATEV</span>` : e.status === 'aussortiert' ? '<span class="chip storniert">aussortiert</span>' : '<span class="chip offen">prüfen</span>';
   return `<div class="bar"><h1 style="margin:0">Eingangsbelege</h1><span class="grow"></span><button class="btn pri" data-act="ein-sammeln" ${EIN.laden ? 'disabled' : ''}>${EIN.laden ? 'Lädt …' : 'Jetzt einsammeln'}</button></div>
+  <div class="bar"><input class="search" placeholder="Suchen: Lieferant, Rechnungsnr., Betrag …" value="${esc(EINQ)}" data-f="einq"></div>
   <div class="tabs" style="margin-bottom:14px">${[['neu', 'Zu prüfen'], ['geprueft', 'Bereit für DATEV'], ['aussortiert', 'Aussortiert'], ['alle', 'Alle']].map(([k, t]) => `<a href="#/eingang" data-act="ein-filter" data-f="${k}" class="${f === k ? 'on' : ''}">${t}${k !== 'alle' ? ` (${cnt(k)})` : ''}</a>`).join('')}</div>
   ${EIN.err ? `<div class="banner" style="background:#f6dedb;border-color:#e3b3ad">${esc(EIN.err)}</div>` : ''}
   ${!EIN.liste ? `<div class="empty">${EIN.laden ? 'Belege werden geladen …' : 'Noch nichts geladen.'}</div>` : rows.length ? `<table class="list"><thead><tr><th>Datum</th><th>Lieferant</th><th class="hide-m">Betreff</th><th class="hide-m">Postfach</th><th class="r">Betrag</th><th>Status</th></tr></thead><tbody>
@@ -498,13 +525,16 @@ function viewEingang() {
 }
 async function einOeffnen(id) {
   const e = (EIN.liste || []).find(x => x.id === id); if (!e) return;
-  const typen = einTypen(), opt = typen.map(t => `<option ${t === e.typ ? 'selected' : ''}>${esc(t)}</option>`).join('');
+  const vor = !e.typ && (EIN.liste || []).filter(x => x !== e && x.status === 'geprueft' && einMail(x) && einMail(x) === einMail(e)).sort((a, b) => String(b.geaendert).localeCompare(String(a.geaendert)))[0];
+  const typV = e.typ || (vor && vor.typ) || '', liefV = vor && e.status === 'neu' ? vor.lieferant : e.lieferant;
+  const typen = einTypen(), opt = typen.map(t => `<option ${t === typV ? 'selected' : ''}>${esc(t)}</option>`).join('');
   modal(`<div class="bar" style="margin-bottom:8px"><h2 style="margin:0">${esc(e.lieferant)} · ${dde(e.datum)}</h2><span class="grow"></span><button class="btn" data-m="close">Schließen</button></div>
   <div class="einbox"><div class="einprev" id="einprev"><div class="empty">PDF wird geladen …</div></div>
   <form class="grid" id="einf" style="align-content:start">
     <div class="small muted">${esc(e.betreff)}<br>an ${esc(e.postfach)} · ${esc(e.von)}</div>
-    <div><label>Belegtyp</label><select name="typ"><option value="">– bitte wählen –</option>${opt}</select></div>
-    <div><label>Lieferant</label><input name="lieferant" value="${esc(e.lieferant)}"></div>
+    <div><label>Belegtyp</label><select name="typ"><option value="">– bitte wählen –</option>${opt}</select>${vor ? `<div class="small muted" style="margin-top:3px">Vorschlag wie beim letzten Beleg von ${esc(vor.lieferant)}</div>` : ''}</div>
+    <div class="grid g2"><div><label>Lieferant</label><input name="lieferant" value="${esc(liefV)}"></div>
+    <div><label>Rechnungsnummer</label><input name="rnr" value="${esc(einRnr(e))}"></div></div>
     <div class="grid g2"><div><label>Belegdatum</label><input type="date" name="datum" value="${esc(e.datum)}"></div>
     <div><label>Betrag brutto</label><div style="display:flex;gap:6px"><input name="betrag" inputmode="decimal" value="${e.betrag === null || e.betrag === undefined ? '' : fmt(e.betrag)}" style="flex:1"><select name="waehrung" style="width:auto">${['EUR', 'USD'].map(w => `<option ${w === (e.waehrung || 'EUR') ? 'selected' : ''}>${w}</option>`).join('')}</select></div></div></div>
     <div><label>Notiz (optional)</label><input name="notiz" value="${esc(e.notiz || '')}"></div>
@@ -516,7 +546,7 @@ async function einOeffnen(id) {
       if (act === 'geprueft' && !fd.typ) return toast('Bitte einen Belegtyp wählen.', true);
       const betrag = String(fd.betrag).trim() === '' ? null : num(fd.betrag);
       try {
-        const j = await srv('eingangSetzen', { id: e.id, status: act, typ: fd.typ, lieferant: fd.lieferant.trim() || e.lieferant, datum: fd.datum || e.datum, betrag, waehrung: fd.waehrung, notiz: fd.notiz });
+        const j = await srv('eingangSetzen', { id: e.id, status: act, typ: fd.typ, lieferant: fd.lieferant.trim() || e.lieferant, datum: fd.datum || e.datum, betrag, waehrung: fd.waehrung, notiz: fd.notiz, rnr: fd.rnr.trim() });
         EIN.liste = j.liste;
         if (act === 'geprueft' && FS.ok && EIN.blob) { try { await writePath(['Eingangsbelege', '2 Bereit für DATEV', j.eintrag.typ, j.eintrag.dateiname], EIN.blob); } catch { } }
         einBadge(); route();
@@ -533,6 +563,21 @@ async function einOeffnen(id) {
     const url = URL.createObjectURL(EIN.blob), el = $('#einprev'); if (!el) return;
     el.innerHTML = /pdf/.test(j.typ) ? `<iframe src="${url}"></iframe><a class="btn sm" href="${url}" target="_blank" rel="noopener" style="margin-top:6px">PDF in neuem Fenster</a>` : `<img src="${url}" alt="Beleg" style="max-width:100%">`;
   } catch (err) { const el = $('#einprev'); if (el) el.innerHTML = `<div class="empty">Vorschau nicht möglich: ${esc(err.message)}</div>`; }
+}
+let SUCHQ = '';
+function viewSuche() {
+  if (srvOk() && !EIN.liste && !EIN.laden && !EIN.err) setTimeout(() => einLaden(), 0);
+  const q = norm(SUCHQ), worte = q.split(/\s+/).filter(Boolean);
+  const passt = txt => worte.length && worte.every(w => norm(txt).includes(w));
+  const eigene = worte.length ? DB.data.belege.filter(b => passt([ART[b.art], b.nummer, kundeName(kundeById(b.kundeId)), (b.adresse || []).join(' '), dde(b.datum), fmt(calc(b).brutto), b.bezug, b.hinweise, b.positionen.map(p => p.name + ' ' + (p.beschreibung || '')).join(' ')].join(' '))).sort((a, b) => b.datum.localeCompare(a.datum)) : [];
+  const ein = worte.length ? (EIN.liste || []).filter(e => passt([e.lieferant, e.betreff, einRnr(e), e.dateiname, e.notiz, e.typ, e.von, fmt(e.betrag), dde(e.datum), e.status === 'aussortiert' ? 'aussortiert' : ''].join(' '))).sort((a, b) => b.datum.localeCompare(a.datum)) : [];
+  return `<h1>Belege suchen</h1>
+  <div class="bar"><input class="search" id="suchq" placeholder="Rechnungsnummer, Kunde, Lieferant, Artikel, Betrag, Datum …" value="${esc(SUCHQ)}" data-f="suchq" style="max-width:none;flex:1"></div>
+  ${!worte.length ? '<div class="empty">Suchbegriff eingeben – durchsucht eigene Belege (Angebote, Aufträge, Rechnungen, Spenden) und alle Eingangsbelege.</div>' : `
+  <h2>Eigene Belege (${eigene.length})</h2>
+  ${eigene.length ? `<table class="list"><thead><tr><th>Nummer</th><th>Kunde</th><th class="hide-m">Art</th><th class="hide-m">Datum</th><th class="r">Brutto</th><th>Status</th></tr></thead><tbody>${eigene.slice(0, 100).map(b => `<tr data-open="${b.id}"><td class="mono">${esc(b.nummer || 'Entwurf')}</td><td>${esc(kundeName(kundeById(b.kundeId)) || (b.adresse || [])[0] || '—')}</td><td class="hide-m">${ART[b.art]}</td><td class="hide-m">${dde(b.datum)}</td><td class="r mono">${eur(calc(b).brutto)}</td><td>${chipFor(b)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Keine Treffer.</div>'}
+  <h2>Eingangsbelege (${ein.length})</h2>
+  ${!srvOk() ? '<div class="empty">Eingangsbelege sind erst nach Einrichtung des Abgleichs durchsuchbar.</div>' : !EIN.liste ? '<div class="empty">Eingangsbelege werden geladen …</div>' : ein.length ? `<table class="list"><thead><tr><th>Datum</th><th>Lieferant</th><th class="hide-m">Rechnungsnr.</th><th class="hide-m">Typ</th><th class="r">Betrag</th><th>Status</th></tr></thead><tbody>${ein.slice(0, 100).map(e => `<tr data-ein="${esc(e.id)}"><td class="mono">${dde(e.datum)}</td><td>${esc(e.lieferant)}</td><td class="hide-m mono small">${esc(einRnr(e))}</td><td class="hide-m small">${esc(e.typ || '')}</td><td class="r mono">${einBetrag(e)}</td><td>${e.status === 'geprueft' ? '<span class="chip bezahlt">geprüft</span>' : e.status === 'aussortiert' ? '<span class="chip storniert">aussortiert</span>' : '<span class="chip offen">prüfen</span>'}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Keine Treffer.</div>'}`}`;
 }
 function einSettingsHtml() {
   return `<h2>Eingangsbelege</h2><div class="card grid g2">
@@ -641,6 +686,7 @@ function route() {
   else if (view === 'zahlungen') app.innerHTML = viewZahlungen();
   else if (view === 'uebersicht') app.innerHTML = viewUebersicht();
   else if (view === 'eingang') app.innerHTML = viewEingang();
+  else if (view === 'suche') { app.innerHTML = viewSuche(); }
   if (FS.supported && !FS.ok) app.insertAdjacentHTML('afterbegin', `<div class="banner" style="background:#f6dedb;border-color:#e3b3ad"><b>Achtung:</b> Daten und PDFs werden gerade <b>nicht</b> im OneDrive-Ordner gespeichert${FS.handle ? ` (Ordner „${esc(FS.handle.name)}“ ist nicht freigegeben)` : ''}.<button class="btn pri sm" data-act="${FS.handle ? 'folder' : 'folder-new'}">${FS.handle ? 'Ordner verbinden' : 'OneDrive-Ordner wählen'}</button></div>`);
   if (!srvOk()) app.insertAdjacentHTML('afterbegin', `<div class="banner" data-syncbanner="1"><span><b>Abgleich Handy ↔ PC</b> ist auf diesem Gerät noch nicht eingerichtet.</span><a class="btn pri sm" href="#/einstellungen">Einrichten</a></div>`);
   const side = $('.side'); if (side) { side.classList.remove('more-open'); const mb = $('.more-btn'); if (mb) mb.classList.toggle('on', !!side.querySelector('a.more-item.on')); }
@@ -1171,6 +1217,7 @@ async function setKunde(k) { CUR.kundeId = k.id; if (num(k.rabatt) && !num(CUR.g
 // ---------- Ereignisse ----------
 document.addEventListener('input', e => {
   const el = e.target;
+  if (el.dataset.f === 'einq' || el.dataset.f === 'suchq') { if (el.dataset.f === 'einq') EINQ = el.value; else SUCHQ = el.value; const f = el.dataset.f, pos = el.selectionStart; route(); const n = $(`[data-f="${f}"]`); n.focus(); n.setSelectionRange(pos, pos); return; }
   if (el.dataset.f === 'listq') { LISTQ = el.value; const pos = el.selectionStart; route(); const n = $('[data-f="listq"]'); n.focus(); n.setSelectionRange(pos, pos); return; }
   if (el.dataset.f === 'kq' || el.dataset.f === 'aq') { if (el.dataset.f === 'kq') KQ = el.value; else AQ = el.value; const f = el.dataset.f, pos = el.selectionStart; route(); const n = $(`[data-f="${f}"]`); n.focus(); n.setSelectionRange(pos, pos); return; }
   if (el.dataset.combo) return comboUpdate(el);
