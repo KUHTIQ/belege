@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.17.0';
+const APPVERSION = '1.18.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -174,7 +174,7 @@ const ST = { neu: '1 Zu prüfen', geprueft: '2 Bereit für DATEV', hochgeladen: 
 const BELEGARTEN = ['rechnung', 'gutschrift'];
 
 // Einmalig ausführen (oben „Ausführen“): richtet das automatische Einsammeln alle 15 Minuten ein.
-function einrichten() { triggerPruefen(); sammelnIntern(true); }
+function einrichten() { triggerPruefen(); sammelnIntern(true); analyseNachholen(30); taeglich(); }
 
 function doGet() { return ContentService.createTextOutput('KUHTIQ Belege Server läuft.'); }
 
@@ -185,7 +185,7 @@ function doPost(e) {
   const lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
     try { triggerPruefen(); } catch (x) { }
-    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 4 });
+    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 5 });
     if (r.cmd === 'get') { const f = datei(r.pfad); return aus({ ok: true, data: f ? f.getBlob().getDataAsString('UTF-8') : null, ver: ver(r.pfad) }); }
     if (r.cmd === 'put') {
       if (r.ver !== undefined && r.ver !== ver(r.pfad)) return aus({ ok: false, konflikt: true });
@@ -199,6 +199,10 @@ function doPost(e) {
     if (r.cmd === 'eingangSammeln') { if (r.ab) PropertiesService.getScriptProperties().setProperty('ab', r.ab); const n = sammelnIntern(false); return aus({ ok: true, neu: n, liste: register(), ab: abDatum() }); }
     if (r.cmd === 'eingangDatei') { const e2 = register().find(x => x.id === r.id); if (!e2) throw new Error('Beleg nicht gefunden'); const b = DriveApp.getFileById(e2.datei).getBlob(); return aus({ ok: true, typ: b.getContentType(), b64: Utilities.base64Encode(b.getBytes()) }); }
     if (r.cmd === 'eingangSetzen') return aus({ ok: true, eintrag: setzen(r), liste: register() });
+    if (r.cmd === 'zahlungSetzen') return aus({ ok: true, eintrag: zahlungSetzen(r), liste: register() });
+    if (r.cmd === 'eingangAnalyse') { const l = register(), e2 = l.find(x => x.id === r.id); if (!e2) throw new Error('Beleg nicht gefunden'); analysieren(e2, true); registerSpeichern(l); return aus({ ok: true, eintrag: e2, liste: l }); }
+    if (r.cmd === 'zahlEinstellungen') { const P = PropertiesService.getScriptProperties(); if (r.zahltag !== undefined) P.setProperty('zahltag', String(r.zahltag)); if (r.kalender !== undefined) P.setProperty('kalender', r.kalender ? '1' : '0'); if (r.zahlmail !== undefined) P.setProperty('zahlmail', r.zahlmail ? '1' : '0'); if (r.jetzt) taeglich(); return aus({ ok: true, zahltag: zahltag() }); }
+    if (r.cmd === 'lieferantenAnalyse') return aus({ ok: true, liste: lieferantenAnalyse() });
     return aus({ ok: false, err: 'Unbekannter Befehl' });
   } catch (x) {
     return aus({ ok: false, err: String((x && x.message) || x) });
@@ -248,8 +252,9 @@ function mail(r) {
 
 // ---------- Eingangsbelege ----------
 function triggerPruefen() {
-  if (ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'sammeln')) return;
-  ScriptApp.newTrigger('sammeln').timeBased().everyMinutes(15).create();
+  const tr = ScriptApp.getProjectTriggers().map(t => t.getHandlerFunction());
+  if (tr.indexOf('sammeln') < 0) ScriptApp.newTrigger('sammeln').timeBased().everyMinutes(15).create();
+  if (tr.indexOf('taeglich') < 0) ScriptApp.newTrigger('taeglich').timeBased().everyDays(1).atHour(7).inTimezone('Europe/Berlin').create();
 }
 function abDatum() {
   const p = PropertiesService.getScriptProperties().getProperty('ab');
@@ -259,7 +264,7 @@ function abDatum() {
 }
 function register() { const f = datei([...EIN, 'register.json']); return f ? JSON.parse(f.getBlob().getDataAsString('UTF-8')) : []; }
 function registerSpeichern(l) { const t = JSON.stringify(l); schreiben([...EIN, 'register.json'], Utilities.newBlob(t, 'application/json', 'register.json'), t); }
-function sammeln() { const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return; try { sammelnIntern(true); } finally { lock.releaseLock(); } }
+function sammeln() { const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return; try { sammelnIntern(true); analyseNachholen(8); } finally { lock.releaseLock(); } }
 function sammelnIntern(melden) {
   const liste = register(), bekannt = new Set(liste.map(x => x.msg));
   const kw = '{subject:rechnung subject:invoice subject:receipt subject:quittung subject:beleg subject:bill subject:gutschrift subject:zahlungsbeleg subject:"your order" filename:rechnung filename:invoice filename:receipt filename:quittung}';
@@ -284,6 +289,7 @@ function sammelnIntern(melden) {
         const istPdf = /\.pdf$/i.test(b.getName()) || /pdf/.test(b.getContentType());
         const f = ordner([...EIN, ST.neu], true).createFile(b.setName(istPdf ? fname.replace(/(\.pdf)?$/i, '.pdf') : fname));
         const e2 = { id: m.getId() + '-' + i, msg: m.getId(), thread: th.getId(), datum: dat, von: von, lieferant: lief, betreff: m.getSubject(), postfach: pf + '@' + DOMAIN, datei: f.getId(), dateiname: f.getName(), betrag: bet.betrag, waehrung: bet.waehrung, rnr: rnr, art: art, bezug: art === 'verlauf' && vorher ? vorher.id : '', status: 'neu', typ: '', nr: '', notiz: '', erfasst: new Date().toISOString() };
+        if (i === 0 && (art === 'rechnung' || art === 'gutschrift') && neu.filter(x => x.analysiert).length < 15) analysieren(e2, false, text);
         liste.push(e2); neu.push(e2);
       });
       bekannt.add(m.getId());
@@ -304,6 +310,7 @@ function setzen(r) {
   const liste = register(), e2 = liste.find(x => x.id === r.id);
   if (!e2) throw new Error('Beleg nicht gefunden');
   ['lieferant', 'datum', 'betrag', 'waehrung', 'typ', 'notiz', 'rnr', 'art', 'label'].forEach(k => { if (r[k] !== undefined) e2[k] = r[k]; });
+  if (r.zahlung) e2.zahlung = Object.assign({}, e2.zahlung || {}, r.zahlung);
   const status = r.status || e2.status, f = DriveApp.getFileById(e2.datei);
   if (status === 'geprueft' && e2.art && BELEGARTEN.indexOf(e2.art) < 0) {
     const endung = (f.getName().match(/\.[a-z0-9]+$/i) || ['.pdf'])[0];
@@ -362,6 +369,109 @@ function artRaten(t, anhang, betreff, vorher) {
   if (anhang) return 'rechnung';
   if (vorher && /^\s*(re|aw|fw|fwd|wg)\s*:/i.test(betreff)) return 'verlauf';
   return 'info';
+}
+
+// ---------- Analyse (PDF-Text per Texterkennung) & Zahlungen ----------
+function pdfText(fileId) {
+  try {
+    const f = DriveApp.getFileById(fileId);
+    if (!/pdf|image/.test(f.getMimeType())) return '';
+    const d = Drive.Files.create({ name: 'KUHTIQ-OCR-temp', mimeType: 'application/vnd.google-apps.document' }, f.getBlob(), { ocrLanguage: 'de' });
+    const t = DocumentApp.openById(d.id).getBody().getText();
+    DriveApp.getFileById(d.id).setTrashed(true);
+    return t.slice(0, 30000);
+  } catch (x) { return ''; }
+}
+function analysieren(e2, neuRechnen, mailText) {
+  const pt = pdfText(e2.datei);
+  let mt = mailText;
+  if (mt === undefined) { try { const m = GmailApp.getMessageById(e2.msg); mt = m.getSubject() + '\n' + m.getPlainBody(); } catch (x) { mt = e2.betreff || ''; } }
+  const t = pt + '\n' + mt;
+  const b = betragRaten(pt); if (b.betrag && (neuRechnen || !e2.betrag)) { e2.betrag = b.betrag; e2.waehrung = b.waehrung; }
+  if (!e2.betrag) { const b2 = betragRaten(t); if (b2.betrag) { e2.betrag = b2.betrag; e2.waehrung = b2.waehrung; } }
+  if (!e2.rnr || neuRechnen) e2.rnr = rnrRaten(pt) || e2.rnr || rnrRaten(t);
+  if (!e2.zahlung || neuRechnen) e2.zahlung = zahlungRaten(t, e2.datum, e2.rnr, e2.lieferant);
+  e2.analysiert = true;
+}
+function analyseNachholen(max) {
+  const l = register(); let n = 0;
+  for (const e2 of l) { if (n >= max) break; if (!e2.analysiert && (!e2.art || e2.art === 'rechnung' || e2.art === 'gutschrift')) { analysieren(e2, false); n++; } }
+  if (n) registerSpeichern(l);
+  return n;
+}
+function tagPlus(datum, n) { const d = new Date(datum + 'T12:00:00'); d.setDate(d.getDate() + n); return Utilities.formatDate(d, 'Europe/Berlin', 'yyyy-MM-dd'); }
+function datumLesen(s) { const m = String(s).match(/(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{2,4})/); if (!m) return ''; const y = m[3].length === 2 ? '20' + m[3] : m[3]; return y + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2); }
+function zahlungRaten(t, datum, rnr, lieferant) {
+  const z = { status: 'offen', weg: 'ueberweisung', faellig: '', skontoProz: 0, skontoBis: '', iban: '', empfaenger: lieferant || '', zweck: rnr ? 'Rechnung ' + rnr : '', quelle: 'automatisch' };
+  if (/lastschrift|sepa-?mandat|mandatsreferenz|wird[^.\n]{0,60}(abgebucht|eingezogen)|buchen[^.\n]{0,40}\bab\b|direct debit|bankeinzug/i.test(t)) { z.status = 'automatisch'; z.weg = 'lastschrift'; }
+  else if (/(bereits|wurde|ist)\s+(bezahlt|beglichen)|bezahlt\s+(mit|per|über|via)|payment (received|successful|confirmed)|paid (with|on|via|by)|zahlung\s+(ist\s+)?(erhalten|eingegangen)|amount paid|wurde\s+(ihrer|deiner)\s+(kreditkarte|karte)\s+belastet|kreditkarte belastet/i.test(t)) { z.status = 'bezahlt'; z.weg = /paypal/i.test(t) ? 'paypal' : /american express|amex/i.test(t) ? 'amex' : 'karte'; }
+  let m;
+  if ((m = t.match(/(?:zahlbar|fällig|zu zahlen|zahlungsziel|zahlungsfrist|netto|überweisen|begleichen|due date|payment due)[^\n]{0,50}?(\d{1,2}\.\s?\d{1,2}\.\s?\d{2,4})/i))) z.faellig = datumLesen(m[1]);
+  else if ((m = t.match(/zahlungsziel[^\n\d]{0,25}(\d{1,3})\s*tag/i)) || (m = t.match(/(\d{1,3})\s*tage?n?\s*(?:rein\s*)?netto/i)) || (m = t.match(/\bnet\s*(\d{1,3})\b/i)) || (m = (t.match(/(?:innerhalb|binnen|within)\s+(?:von\s+)?\d{1,3}\s+(?:tagen|tage|days)/gi) || []).map(x => ({ x: x, i: t.indexOf(x) })).filter(o => !/skonto/i.test(t.slice(Math.max(0, o.i - 40), o.i + o.x.length + 40))).map(o => o.x.match(/(\d{1,3})/))[0])) z.faellig = tagPlus(datum, Number(m[1]));
+  else if (/sofort\s+(fällig|zahlbar|ohne abzug)|zahlbar\s+sofort|due (upon|on) receipt/i.test(t)) z.faellig = datum;
+  if ((m = t.match(/(\d{1,3})\s*tag[^\n\d]{0,50}?(\d{1,2}(?:[.,]\d{1,2})?)\s*%\s*skonto/i))) { z.skontoProz = Number(m[2].replace(',', '.')); z.skontoBis = tagPlus(datum, Number(m[1])); }
+  else if ((m = t.match(/(\d{1,2}(?:[.,]\d{1,2})?)\s*%\s*skonto[^\n\d]{0,60}?(\d{1,3})\s*tag/i))) { z.skontoProz = Number(m[1].replace(',', '.')); z.skontoBis = tagPlus(datum, Number(m[2])); }
+  else if ((m = t.match(/(\d{1,2}(?:[.,]\d{1,2})?)\s*%\s*skonto[^\n]{0,40}?(\d{1,2}\.\s?\d{1,2}\.\s?\d{2,4})/i))) { z.skontoProz = Number(m[1].replace(',', '.')); z.skontoBis = datumLesen(m[2]); }
+  const ibans = (t.match(/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7}(?:\s?[A-Z0-9]{1,4})?\b/g) || []).map(x => x.replace(/\s/g, '')).filter(x => x.length >= 15 && x.length <= 34 && x !== 'DE54511500180090978024');
+  if (ibans.length) z.iban = ibans[0];
+  if (z.status === 'offen' && !z.faellig) z.faellig = tagPlus(datum, 14);
+  if (z.status === 'automatisch' && !z.faellig) z.faellig = datum;
+  return z;
+}
+function zahlungSetzen(r) {
+  const l = register(), e2 = l.find(x => x.id === r.id);
+  if (!e2) throw new Error('Beleg nicht gefunden');
+  const z = Object.assign({}, e2.zahlung || {}, r.zahlung || {});
+  z.protokoll = (e2.zahlung && e2.zahlung.protokoll) || [];
+  if (r.eintrag) z.protokoll.push(Object.assign({ zeit: new Date().toISOString() }, r.eintrag));
+  e2.zahlung = z; e2.geaendert = new Date().toISOString();
+  registerSpeichern(l);
+  return e2;
+}
+function zahltag() { return Number(PropertiesService.getScriptProperties().getProperty('zahltag') || 5); }
+function heute() { return Utilities.formatDate(new Date(), 'Europe/Berlin', 'yyyy-MM-dd'); }
+function naechsterZahltag(ab) { const d = new Date(ab + 'T12:00:00'); while (d.getDay() !== zahltag()) d.setDate(d.getDate() + 1); return Utilities.formatDate(d, 'Europe/Berlin', 'yyyy-MM-dd'); }
+function frist(e2) { const z = e2.zahlung || {}; return z.skontoBis && z.skontoBis >= heute() ? z.skontoBis : (z.faellig || e2.datum); }
+function zahlBetrag(e2) { const z = e2.zahlung || {}; const b = Number(e2.betrag) || 0; return Math.round((z.skontoBis && z.skontoBis >= heute() && z.skontoProz ? b * (1 - z.skontoProz / 100) : b) * 100) / 100; }
+function offeneZahlungen() { return register().filter(e2 => e2.status === 'geprueft' && (e2.art === 'rechnung' || !e2.art) && e2.zahlung && e2.zahlung.status === 'offen'); }
+function geld(n, w) { return Number(n || 0).toFixed(2).replace('.', ',') + (w === 'USD' ? ' $' : ' €'); }
+function ddmm(d) { return d ? d.slice(8, 10) + '.' + d.slice(5, 7) + '.' + d.slice(0, 4) : ''; }
+function taeglich() {
+  const P = PropertiesService.getScriptProperties(), h = heute(), zt = naechsterZahltag(h), folgender = naechsterZahltag(tagPlus(zt, 1));
+  const offen = offeneZahlungen();
+  const faelligZahltag = offen.filter(e2 => frist(e2) < folgender).sort((a, b) => frist(a).localeCompare(frist(b)));
+  const dringend = offen.filter(e2 => frist(e2) < zt);
+  const ich = Session.getEffectiveUser().getEmail();
+  const zeile = e2 => '• ' + e2.lieferant + (e2.rnr ? ' (' + e2.rnr + ')' : '') + ': ' + geld(zahlBetrag(e2), e2.waehrung) + ' bis ' + ddmm(frist(e2)) + ((e2.zahlung.skontoBis && e2.zahlung.skontoBis >= h) ? ' – mit ' + e2.zahlung.skontoProz + ' % Skonto' : '') + (e2.zahlung.iban ? '\n   IBAN ' + e2.zahlung.iban : '') + (e2.zahlung.zweck ? ' · Zweck: ' + e2.zahlung.zweck : '');
+  const summe = l => geld(l.reduce((s, e2) => s + (e2.waehrung === 'USD' ? 0 : zahlBetrag(e2)), 0));
+  if (P.getProperty('zahlmail') !== '0') {
+    if (h === zt && faelligZahltag.length) GmailApp.sendEmail(ich, 'Heute überweisen: ' + faelligZahltag.length + ' Rechnung' + (faelligZahltag.length === 1 ? '' : 'en') + ' · ' + summe(faelligZahltag) + ' – KUHTIQ', 'Heute ist Überweisungstag. Fällig bis zum nächsten Zahltag:\n\n' + faelligZahltag.map(zeile).join('\n') + '\n\nSumme: ' + summe(faelligZahltag) + '\n\nIn der App abhaken oder als SEPA-Datei exportieren:\nhttps://kuhtiq.github.io/belege/#/zahlen', { name: 'KUHTIQ Belege' });
+    else if (h !== zt && dringend.length && P.getProperty('dringend:' + h) !== '1') { GmailApp.sendEmail(ich, 'Dringend vor dem Zahltag: ' + dringend.length + ' Rechnung' + (dringend.length === 1 ? '' : 'en') + ' – KUHTIQ', 'Diese Rechnungen werden vor dem nächsten Überweisungstag (' + ddmm(zt) + ') fällig bzw. das Skonto läuft ab:\n\n' + dringend.map(zeile).join('\n') + '\n\nhttps://kuhtiq.github.io/belege/#/zahlen', { name: 'KUHTIQ Belege' }); P.setProperty('dringend:' + h, '1'); }
+  }
+  if (P.getProperty('kalender') !== '0') {
+    try {
+      const cal = CalendarApp.getDefaultCalendar(), key = 'kal:' + zt, alt = P.getProperty(key);
+      let ev = null; if (alt) { try { ev = cal.getEventById(alt); } catch (x) { ev = null; } }
+      if (!faelligZahltag.length) { if (ev) { ev.deleteEvent(); P.deleteProperty(key); } }
+      else {
+        const titel = 'Überweisungen KUHTIQ: ' + faelligZahltag.length + ' · ' + summe(faelligZahltag), text = faelligZahltag.map(zeile).join('\n') + '\n\nhttps://kuhtiq.github.io/belege/#/zahlen';
+        if (ev) { ev.setTitle(titel); ev.setDescription(text); }
+        else { const s = new Date(zt + 'T09:00:00'), e = new Date(zt + 'T09:30:00'); ev = cal.createEvent(titel, s, e, { description: text }); ev.addPopupReminder(30); P.setProperty(key, ev.getId()); }
+      }
+    } catch (x) { }
+  }
+}
+function lieferantenAnalyse() {
+  const q = 'newer_than:12m -from:' + DOMAIN + ' {subject:rechnung subject:invoice subject:receipt subject:quittung subject:beleg subject:"ihre rechnung" filename:rechnung filename:invoice filename:receipt}';
+  const threads = GmailApp.search(q, 0, 400), g = {};
+  for (const th of threads) {
+    const m = th.getMessages()[0], von = m.getFrom(), adr = ((von.match(/<([^>]+)>/) || [, von])[1] || '').toLowerCase().trim(), dom = adr.split('@')[1] || adr;
+    const an = (m.getTo() + ',' + m.getCc()).toLowerCase(), kq = (an.match(new RegExp('[a-z0-9._-]+@' + DOMAIN.replace('.', '\\.'), 'g')) || []).filter((x, i, a) => a.indexOf(x) === i);
+    const k = dom; g[k] = g[k] || { domain: dom, absender: adr, name: lieferant(von), anzahl: 0, an: {}, letzte: '' };
+    g[k].anzahl++; kq.forEach(x => g[k].an[x] = (g[k].an[x] || 0) + 1);
+    const d = Utilities.formatDate(m.getDate(), 'Europe/Berlin', 'yyyy-MM-dd'); if (d > g[k].letzte) g[k].letzte = d;
+  }
+  return Object.values(g).sort((a, b) => b.anzahl - a.anzahl);
 }
 `;
 let SRV = null;
@@ -537,7 +647,7 @@ function viewEingang() {
   const qn = norm(EINQ);
   const rows = l.filter(e => inTab(e, f) && (!qn || norm([e.lieferant, e.betreff, einRnr(e), e.dateiname, e.notiz, e.typ, fmt(e.betrag), dde(e.datum)].join(' ')).includes(qn))).sort((a, b) => (b.datum + b.erfasst).localeCompare(a.datum + a.erfasst));
   const sum = rows.filter(e => e.waehrung !== 'USD' && istBeleg(e)).reduce((s2, e) => s2 + num(e.betrag), 0);
-  const chip = e => e.status === 'geprueft' && !istBeleg(e) ? `<span class="chip">${EIN_ARTKURZ[einArt(e)]}</span>` : e.status === 'neu' && !istBeleg(e) ? `<span class="chip offen">prüfen · ${EIN_ARTKURZ[einArt(e)]}?</span>` : e.status === 'geprueft' ? `<span class="chip bezahlt">${esc(e.typ)} ${String(e.nr).padStart(3, '0')}</span>` : e.status === 'hochgeladen' ? `<span class="chip abgerechnet">bei DATEV</span>` : e.status === 'aussortiert' ? '<span class="chip storniert">aussortiert</span>' : '<span class="chip offen">prüfen</span>';
+  const chip = e => e.status === 'geprueft' && !istBeleg(e) ? `<span class="chip">${EIN_ARTKURZ[einArt(e)]}</span>` : e.status === 'neu' && !istBeleg(e) ? `<span class="chip offen">prüfen · ${EIN_ARTKURZ[einArt(e)]}?</span>` : e.status === 'geprueft' ? `<span class="chip bezahlt">${esc(e.typ)} ${String(e.nr).padStart(3, '0')}</span>${einArt(e) === 'rechnung' && e.zahlung ? (e.zahlung.status === 'offen' ? ' <span class="chip offen">zu zahlen</span>' : e.zahlung.status === 'automatisch' ? ' <span class="chip">Lastschrift</span>' : ' <span class="chip bezahlt">bezahlt</span>') : ''}` : e.status === 'hochgeladen' ? `<span class="chip abgerechnet">bei DATEV</span>` : e.status === 'aussortiert' ? '<span class="chip storniert">aussortiert</span>' : '<span class="chip offen">prüfen</span>';
   return `<div class="bar"><h1 style="margin:0">Eingangsbelege</h1><span class="grow"></span><button class="btn pri" data-act="ein-sammeln" ${EIN.laden ? 'disabled' : ''}>${EIN.laden ? 'Lädt …' : 'Jetzt einsammeln'}</button></div>
   <div class="bar"><input class="search" placeholder="Suchen: Lieferant, Rechnungsnr., Betrag …" value="${esc(EINQ)}" data-f="einq"></div>
   <div class="tabs" style="margin-bottom:14px">${[['neu', 'Zu prüfen'], ['geprueft', 'Bereit für DATEV'], ['info', 'Info & Verlauf'], ['aussortiert', 'Aussortiert'], ['alle', 'Alle']].map(([k, t]) => `<a href="#/eingang" data-act="ein-filter" data-f="${k}" class="${f === k ? 'on' : ''}">${t}${k !== 'alle' ? ` (${cnt(k)})` : ''}</a>`).join('')}</div>
@@ -552,6 +662,7 @@ async function einOeffnen(id) {
   const vor = !e.typ && (EIN.liste || []).filter(x => x !== e && x.status === 'geprueft' && einMail(x) && einMail(x) === einMail(e)).sort((a, b) => String(b.geaendert).localeCompare(String(a.geaendert)))[0];
   const typV = e.typ || (vor && vor.typ) || '', liefV = vor && e.status === 'neu' ? vor.lieferant : e.lieferant;
   const typen = einTypen(), opt = typen.map(t => `<option ${t === typV ? 'selected' : ''}>${esc(t)}</option>`).join('');
+  const ez = e.zahlung || { status: 'offen', faellig: '' };
   modal(`<div class="bar" style="margin-bottom:8px"><h2 style="margin:0">${esc(e.lieferant)} · ${dde(e.datum)}</h2><span class="grow"></span><button class="btn" data-m="close">Schließen</button></div>
   <div class="einbox"><div class="einprev" id="einprev"><div class="empty">PDF wird geladen …</div></div>
   <form class="grid" id="einf" style="align-content:start">
@@ -562,6 +673,14 @@ async function einOeffnen(id) {
     <div><label>Rechnungsnummer</label><input name="rnr" value="${esc(einRnr(e))}"></div></div>
     <div class="grid g2"><div><label>Belegdatum</label><input type="date" name="datum" value="${esc(e.datum)}"></div>
     <div><label>Betrag brutto</label><div style="display:flex;gap:6px"><input name="betrag" inputmode="decimal" value="${e.betrag === null || e.betrag === undefined ? '' : fmt(e.betrag)}" style="flex:1"><select name="waehrung" style="width:auto">${['EUR', 'USD'].map(w => `<option ${w === (e.waehrung || 'EUR') ? 'selected' : ''}>${w}</option>`).join('')}</select></div></div></div>
+    <fieldset id="einzahlbox" class="zbox"><legend>Zahlung</legend>
+      <div class="grid g2"><div><label>Status</label><select name="zstatus">${[['offen', 'Offen – überweisen'], ['automatisch', 'Lastschrift / wird abgebucht'], ['bezahlt', 'Bereits bezahlt']].map(([k, t]) => `<option value="${k}" ${k === ez.status ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+      <div><label>Fällig am</label><input type="date" name="zfaellig" value="${esc(ez.faellig || '')}"></div></div>
+      <div class="grid g2"><div><label>Skonto %</label><input name="zskonto" inputmode="decimal" value="${ez.skontoProz ? fmt(ez.skontoProz) : ''}" placeholder="z. B. 2"></div><div><label>Skonto bis</label><input type="date" name="zskontobis" value="${esc(ez.skontoBis || '')}"></div></div>
+      <div class="grid g2"><div><label>IBAN Empfänger</label><input name="ziban" value="${esc(ibanFmt(ez.iban || ''))}" placeholder="nur bei Überweisung"></div><div><label>Verwendungszweck</label><input name="zzweck" value="${esc(ez.zweck || (einRnr(e) ? 'Rechnung ' + einRnr(e) : ''))}"></div></div>
+      <div class="grid g2"><div><label>Bezahlt über</label><select name="zkonto">${zahlKonten().map(k => `<option ${k === (ez.konto || zahlKontoStd(ez)) ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select></div><div style="align-self:end">${e.status !== 'aussortiert' ? '<button type="button" class="btn sm" data-act="ein-analyse" data-id="' + esc(e.id) + '">PDF neu auslesen</button>' : ''}</div></div>
+      ${ez.quelle === 'automatisch' && e.status === 'neu' ? '<div class="small muted">Zahlungsangaben automatisch aus der Rechnung gelesen – bitte kurz prüfen.</div>' : ''}
+    </fieldset>
     <div><label>Notiz (optional)</label><input name="notiz" value="${esc(e.notiz || '')}"></div>
     <div><label>Zusätzliches Gmail-Label (optional, z. B. „Heidinger“)</label><input name="label" list="einlabels" value="${esc(e.label || einLabelFuer(e))}" placeholder="wird beim Ablegen an die Mail gehängt"><datalist id="einlabels">${[...new Set(Object.values((S().eingang || {}).labels || {}))].map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
     ${e.thread ? `<a class="small" href="https://mail.google.com/mail/u/?authuser=${encodeURIComponent(S().mail.absender || '')}#all/${esc(e.thread)}" target="_blank" rel="noopener">Mail in Gmail öffnen ↗</a>` : ''}
@@ -576,7 +695,7 @@ async function einOeffnen(id) {
       if (lab !== einLabelFuer({ lieferant: fd.lieferant || e.lieferant })) { S().eingang = { ...(S().eingang || {}), labels: { ...((S().eingang || {}).labels || {}), [norm(fd.lieferant || e.lieferant)]: lab } }; save(); }
       const betrag = String(fd.betrag).trim() === '' ? null : num(fd.betrag);
       try {
-        const j = await srv('eingangSetzen', { id: e.id, status: act, typ: fd.typ, lieferant: fd.lieferant.trim() || e.lieferant, datum: fd.datum || e.datum, betrag, waehrung: fd.waehrung, notiz: fd.notiz, rnr: fd.rnr.trim(), art: fd.art, label: lab });
+        const j = await srv('eingangSetzen', { id: e.id, status: act, typ: fd.typ, lieferant: fd.lieferant.trim() || e.lieferant, datum: fd.datum || e.datum, betrag, waehrung: fd.waehrung, notiz: fd.notiz, rnr: fd.rnr.trim(), art: fd.art, label: lab, zahlung: fd.art === 'rechnung' ? zahlAusForm(fd, e) : undefined });
         EIN.liste = j.liste;
         if (act === 'geprueft' && FS.ok && EIN.blob) { try { await writePath(beleg ? ['Eingangsbelege', '2 Bereit für DATEV', j.eintrag.typ, j.eintrag.dateiname] : ['Eingangsbelege', '4 Info & Korrespondenz', j.eintrag.lieferant, j.eintrag.dateiname], EIN.blob); } catch { } }
         einBadge(); route();
@@ -587,7 +706,7 @@ async function einOeffnen(id) {
       } catch (err) { toast('Speichern fehlgeschlagen: ' + err.message, true); return false; }
     }, true);
   const artSel = $('#einf [name=art]'), typBox = $('#eintypbox');
-  const artUmschalten = () => { typBox.hidden = !['rechnung', 'gutschrift'].includes(artSel.value); };
+  const artUmschalten = () => { typBox.hidden = !['rechnung', 'gutschrift'].includes(artSel.value); $('#einzahlbox').hidden = artSel.value !== 'rechnung'; };
   artSel.addEventListener('change', artUmschalten); artUmschalten();
   EIN.blob = null;
   try {
@@ -597,6 +716,106 @@ async function einOeffnen(id) {
     el.innerHTML = /xml/.test(j.typ) ? `<div class="empty">E-Rechnung (XML) – Original wird unverändert aufbewahrt.</div><a class="btn sm" href="${url}" download="${esc(e.dateiname)}">XML herunterladen</a>` : /pdf/.test(j.typ) ? `<iframe src="${url}"></iframe><a class="btn sm" href="${url}" target="_blank" rel="noopener" style="margin-top:6px">PDF in neuem Fenster</a>` : `<img src="${url}" alt="Beleg" style="max-width:100%">`;
   } catch (err) { const el = $('#einprev'); if (el) el.innerHTML = `<div class="empty">Vorschau nicht möglich: ${esc(err.message)}</div>`; }
 }
+// ---------- Zu zahlen (Eingangsrechnungen) ----------
+const WTAGE = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+const zahlKonten = () => ((S().zahlen || {}).konten && S().zahlen.konten.length ? S().zahlen.konten : ['Kreissparkasse', 'Amex', 'PayPal', 'Bar', 'Sonstiges']);
+const zahlKontoStd = z => z.weg === 'amex' ? 'Amex' : z.weg === 'paypal' ? 'PayPal' : zahlKonten()[0];
+const zahlTag = () => num((S().zahlen || {}).tag ?? 5);
+const ibanFmt = i => String(i || '').replace(/\s/g, '').replace(/(.{4})/g, '$1 ').trim();
+function zahlAusForm(fd, e) {
+  const z = { ...(e.zahlung || {}) };
+  z.status = fd.zstatus; z.faellig = fd.zfaellig; z.skontoProz = num(fd.zskonto) || 0; z.skontoBis = fd.zskontobis || ''; z.iban = String(fd.ziban || '').replace(/\s/g, '').toUpperCase(); z.zweck = fd.zzweck.trim(); z.empfaenger = fd.lieferant.trim() || e.lieferant; z.konto = fd.zkonto; z.quelle = 'geprueft';
+  if (z.status === 'bezahlt' && !z.bezahltAm) { z.bezahltAm = today(); z.bezahltBetrag = num(fd.betrag); }
+  return z;
+}
+const tagPlusApp = (d, n) => { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
+function naechsterZahltagApp(ab = today()) { let d = ab; for (let i = 0; i < 7; i++) { if (new Date(d + 'T12:00:00').getDay() === zahlTag()) return d; d = tagPlusApp(d, 1); } return ab; }
+const zFrist = e => { const z = e.zahlung || {}; return z.skontoBis && z.skontoBis >= today() ? z.skontoBis : (z.faellig || e.datum); };
+const zSkontoAktiv = e => { const z = e.zahlung || {}; return !!(z.skontoProz && z.skontoBis && z.skontoBis >= today()); };
+const zBetrag = e => Math.round(num(e.betrag) * (zSkontoAktiv(e) ? 1 - num(e.zahlung.skontoProz) / 100 : 1) * 100) / 100;
+const zOffen = () => (EIN.liste || []).filter(e => e.status === 'geprueft' && einArt(e) === 'rechnung' && e.zahlung && e.zahlung.status === 'offen');
+function zGruppen() {
+  const zt = naechsterZahltagApp(), folg = naechsterZahltagApp(tagPlusApp(zt, 1)), h = today();
+  const l = zOffen().sort((a, b) => zFrist(a).localeCompare(zFrist(b)));
+  return { zt, folg, ueber: l.filter(e => zFrist(e) < h), dringend: l.filter(e => zFrist(e) >= h && zFrist(e) < zt), zahltag: l.filter(e => zFrist(e) >= zt && zFrist(e) < folg), spaeter: l.filter(e => zFrist(e) >= folg) };
+}
+let ZAUSW = null;
+function viewZahlen() {
+  if (!srvOk()) return `<h1>Zu zahlen</h1><div class="empty">Dafür muss zuerst der Abgleich eingerichtet sein.</div>`;
+  if (!EIN.liste && !EIN.laden && !EIN.err) setTimeout(() => einLaden(), 0);
+  if (!EIN.liste) return `<h1>Zu zahlen</h1><div class="empty">Lade …</div>`;
+  const g = zGruppen(), alle = EIN.liste.filter(e => e.status === 'geprueft' && einArt(e) === 'rechnung');
+  const auto = alle.filter(e => e.zahlung && e.zahlung.status === 'automatisch' && (e.zahlung.faellig || e.datum) >= tagPlusApp(today(), -30));
+  const bez = alle.filter(e => e.zahlung && e.zahlung.status === 'bezahlt').sort((a, b) => String(b.zahlung.bezahltAm || '').localeCompare(String(a.zahlung.bezahltAm || ''))).slice(0, 40);
+  const ohne = alle.filter(e => !e.zahlung);
+  const sum = l => l.filter(e => e.waehrung !== 'USD').reduce((s2, e) => s2 + zBetrag(e), 0);
+  const skontoErsparnis = zOffen().filter(zSkontoAktiv).reduce((s2, e) => s2 + num(e.betrag) - zBetrag(e), 0);
+  const zfaellig = [...g.ueber, ...g.dringend, ...g.zahltag];
+  if (!ZAUSW) ZAUSW = new Set(zfaellig.filter(e => e.zahlung.iban && e.waehrung !== 'USD').map(e => e.id));
+  const zeile = (e, mitAuswahl) => `<tr data-ein="${esc(e.id)}">${mitAuswahl ? `<td style="width:28px"><input type="checkbox" data-act="z-ausw" data-id="${esc(e.id)}" ${ZAUSW.has(e.id) ? 'checked' : ''} ${e.zahlung.iban && e.waehrung !== 'USD' ? '' : 'disabled title="ohne IBAN nicht in der SEPA-Datei"'}></td>` : ''}<td class="mono">${dde(zFrist(e))}${zSkontoAktiv(e) ? ` <span class="chip offen">${fmt(e.zahlung.skontoProz)} % Skonto</span>` : ''}</td><td>${esc(e.lieferant)}</td><td class="hide-m small mono">${esc(einRnr(e))}</td><td class="hide-m small mono">${e.zahlung.iban ? esc(ibanFmt(e.zahlung.iban)) : '<span class="muted">keine IBAN</span>'}</td><td class="r mono">${e.waehrung === 'USD' ? '$ ' + fmt(zBetrag(e)) : eur(zBetrag(e))}</td><td><button class="btn sm gold" data-act="z-bezahlt" data-id="${esc(e.id)}">Überwiesen</button></td></tr>`;
+  const tab = (titel, l, hinweis, auswahl) => l.length ? `<h2>${titel} <span class="muted small">(${l.length} · ${eur(sum(l))})</span></h2>${hinweis ? `<p class="small muted" style="margin-top:-4px">${hinweis}</p>` : ''}<table class="list"><thead><tr>${auswahl ? '<th></th>' : ''}<th>Frist</th><th>Lieferant</th><th class="hide-m">Rechnungsnr.</th><th class="hide-m">IBAN</th><th class="r">Betrag</th><th></th></tr></thead><tbody>${l.map(e => zeile(e, auswahl)).join('')}</tbody></table>` : '';
+  return `<div class="bar"><h1 style="margin:0">Zu zahlen</h1><span class="grow"></span><button class="btn" data-act="z-csv">Zahlungsprotokoll (CSV)</button><button class="btn pri" data-act="z-sepa">SEPA-Datei für ${WTAGE[zahlTag()]}</button></div>
+  <div class="kpis"><div class="kpi warn"><span>Offen gesamt</span><b>${eur(sum(zOffen()))}</b></div><div class="kpi"><span>${WTAGE[zahlTag()]}, ${dde(g.zt)} überweisen</span><b>${eur(sum(zfaellig))}</b></div><div class="kpi"><span>Skonto-Ersparnis möglich</span><b>${eur(skontoErsparnis)}</b></div></div>
+  ${tab('Überfällig', g.ueber, 'Frist schon vorbei – möglichst sofort überweisen.', true)}
+  ${tab('Dringend vor dem Überweisungstag', g.dringend, `Frist bzw. Skonto endet vor ${WTAGE[zahlTag()]}, ${dde(g.zt)} – lieber vorher überweisen.`, true)}
+  ${tab(`Am ${WTAGE[zahlTag()]}, ${dde(g.zt)} überweisen`, g.zahltag, 'Fällig bis zum übernächsten Überweisungstag – mit Skonto, wo möglich.', true)}
+  ${tab('Später', g.spaeter, '', false)}
+  ${!zOffen().length ? '<div class="empty">Keine offenen Rechnungen. 👍</div>' : ''}
+  ${auto.length ? `<h2>Automatisch (Lastschrift) <span class="muted small">(${auto.length})</span></h2><table class="list"><tbody>${auto.map(e => `<tr data-ein="${esc(e.id)}"><td class="mono">${dde(e.zahlung.faellig || e.datum)}</td><td>${esc(e.lieferant)}</td><td class="hide-m small mono">${esc(einRnr(e))}</td><td class="r mono">${einBetrag(e)}</td><td><span class="chip">Lastschrift</span></td></tr>`).join('')}</tbody></table>` : ''}
+  ${ohne.length ? `<h2>Noch ohne Zahlungsangabe <span class="muted small">(${ohne.length})</span></h2><p class="small muted" style="margin-top:-4px">Ältere Belege – öffnen und unter „Zahlung“ den Status setzen.</p><table class="list"><tbody>${ohne.map(e => `<tr data-ein="${esc(e.id)}"><td class="mono">${dde(e.datum)}</td><td>${esc(e.lieferant)}</td><td class="r mono">${einBetrag(e)}</td></tr>`).join('')}</tbody></table>` : ''}
+  ${bez.length ? `<h2>Bezahlt</h2><table class="list"><thead><tr><th>Bezahlt am</th><th>Lieferant</th><th class="hide-m">Rechnungsnr.</th><th class="hide-m">Konto</th><th class="r">Betrag</th><th></th></tr></thead><tbody>${bez.map(e => `<tr data-ein="${esc(e.id)}"><td class="mono">${dde(e.zahlung.bezahltAm || '')}</td><td>${esc(e.lieferant)}</td><td class="hide-m small mono">${esc(einRnr(e))}</td><td class="hide-m small">${esc(e.zahlung.konto || '')}</td><td class="r mono">${eur(e.zahlung.bezahltBetrag ?? e.betrag)}</td><td><button class="btn sm" data-act="z-offen" data-id="${esc(e.id)}">zurück auf offen</button></td></tr>`).join('')}</tbody></table>` : ''}
+  <p class="small muted">Überweisungstag: ${WTAGE[zahlTag()]} (Einstellungen › Zu zahlen). Am Überweisungstag kommt morgens eine Mail mit allen fälligen Rechnungen, im Kalender steht ein Termin „Überweisungen“. Wird etwas vorher fällig, kommt eine Extra-Mail.</p>`;
+}
+function zBezahltForm(e) {
+  modal(`<h2>${esc(e.lieferant)} – als bezahlt dokumentieren</h2><form class="grid g2" id="zbf">
+    <div><label>Bezahlt am</label><input type="date" name="am" value="${today()}"></div>
+    <div><label>Betrag</label><input name="betrag" inputmode="decimal" value="${fmt(zBetrag(e))}"></div>
+    <div><label>Konto</label><select name="konto">${zahlKonten().map(k => `<option ${k === zahlKontoStd(e.zahlung || {}) ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select></div>
+    <div><label>Notiz (optional)</label><input name="notiz"></div>
+    <div class="span2 small muted">${einRnr(e) ? 'Rechnung ' + esc(einRnr(e)) + ' · ' : ''}${zSkontoAktiv(e) ? `inkl. ${fmt(e.zahlung.skontoProz)} % Skonto (statt ${eur(e.betrag)})` : 'Rechnungsbetrag ' + einBetrag(e)}</div></form>
+    <div class="actions"><button class="btn" data-m="close">Abbrechen</button><button class="btn pri" data-m="ok">Speichern</button></div>`,
+    async act => {
+      const fd = Object.fromEntries(new FormData($('#zbf')));
+      try {
+        const j = await srv('zahlungSetzen', { id: e.id, zahlung: { status: 'bezahlt', bezahltAm: fd.am, bezahltBetrag: num(fd.betrag), konto: fd.konto, notiz: fd.notiz }, eintrag: { aktion: 'bezahlt', am: fd.am, betrag: num(fd.betrag), konto: fd.konto, notiz: fd.notiz } });
+        EIN.liste = j.liste; ZAUSW && ZAUSW.delete(e.id); route(); toast(`${e.lieferant}: als bezahlt dokumentiert.`); return true;
+      } catch (err) { toast('Speichern fehlgeschlagen: ' + err.message, true); return false; }
+    });
+}
+const sepaTxt = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ß/g, 'ss').replace(/[^A-Za-z0-9 /\-?:().,'+]/g, ' ').replace(/\s+/g, ' ').trim();
+function sepaDatei(l, datum) {
+  const F = S().firma, x = s => sepaTxt(s).replace(/&/g, '+'), summe = l.reduce((s2, e) => s2 + zBetrag(e), 0).toFixed(2), id = 'KUHTIQ' + Date.now();
+  const tx = l.map((e, i) => `<CdtTrfTxInf><PmtId><EndToEndId>${x((einRnr(e) || 'BELEG' + (i + 1))).slice(0, 35) || 'NOTPROVIDED'}</EndToEndId></PmtId><Amt><InstdAmt Ccy="EUR">${zBetrag(e).toFixed(2)}</InstdAmt></Amt><Cdtr><Nm>${x(e.zahlung.empfaenger || e.lieferant).slice(0, 70)}</Nm></Cdtr><CdtrAcct><Id><IBAN>${e.zahlung.iban}</IBAN></Id></CdtrAcct><RmtInf><Ustrd>${x(e.zahlung.zweck || ('Rechnung ' + einRnr(e))).slice(0, 140)}</Ustrd></RmtInf></CdtTrfTxInf>`).join('');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09"><CstmrCdtTrfInitn><GrpHdr><MsgId>${id}</MsgId><CreDtTm>${new Date().toISOString().slice(0, 19)}</CreDtTm><NbOfTxs>${l.length}</NbOfTxs><CtrlSum>${summe}</CtrlSum><InitgPty><Nm>${x(F.name)}</Nm></InitgPty></GrpHdr><PmtInf><PmtInfId>${id}-1</PmtInfId><PmtMtd>TRF</PmtMtd><BtchBookg>true</BtchBookg><NbOfTxs>${l.length}</NbOfTxs><CtrlSum>${summe}</CtrlSum><PmtTpInf><SvcLvl><Cd>SEPA</Cd></SvcLvl></PmtTpInf><ReqdExctnDt><Dt>${datum}</Dt></ReqdExctnDt><Dbtr><Nm>${x(F.name)}</Nm></Dbtr><DbtrAcct><Id><IBAN>${String(F.iban).replace(/\s/g, '')}</IBAN></Id></DbtrAcct><DbtrAgt><FinInstnId><Othr><Id>NOTPROVIDED</Id></Othr></FinInstnId></DbtrAgt><ChrgBr>SLEV</ChrgBr>${tx}</PmtInf></CstmrCdtTrfInitn></Document>`;
+}
+async function zSepa() {
+  const l = zOffen().filter(e => ZAUSW && ZAUSW.has(e.id) && e.zahlung.iban && e.waehrung !== 'USD' && zBetrag(e) > 0);
+  if (!l.length) return toast('Keine Rechnung mit IBAN ausgewählt.', true);
+  const datum = today();
+  download(new Blob([sepaDatei(l, datum)], { type: 'application/xml' }), `Sammelueberweisung ${datum} KUHTIQ.xml`);
+  if (confirm(`SEPA-Datei mit ${l.length} Überweisung(en) über ${eur(l.reduce((s2, e) => s2 + zBetrag(e), 0))} wurde heruntergeladen (Ausführung ${dde(datum)}).\n\nIm Online-Banking der Kreissparkasse unter „Sammelüberweisung / SEPA-Datei hochladen“ einlesen und freigeben.\n\nJetzt alle ${l.length} als bezahlt (${zahlKonten()[0]}, ${dde(datum)}) dokumentieren?`)) {
+    for (const e of l) { const j = await srv('zahlungSetzen', { id: e.id, zahlung: { status: 'bezahlt', bezahltAm: datum, bezahltBetrag: zBetrag(e), konto: zahlKonten()[0] }, eintrag: { aktion: 'bezahlt (SEPA-Datei)', am: datum, betrag: zBetrag(e), konto: zahlKonten()[0] } }); EIN.liste = j.liste; }
+    ZAUSW = null; route(); toast(`${l.length} Zahlungen dokumentiert.`);
+  }
+}
+function zCsv() {
+  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = (EIN.liste || []).filter(e => e.status === 'geprueft').sort((a, b) => a.datum.localeCompare(b.datum)).map(e => { const z = e.zahlung || {}; return [dde(e.datum), e.lieferant, einRnr(e), EIN_ARTKURZ[einArt(e)], e.typ || '', String(num(e.betrag).toFixed(2)).replace('.', ','), e.waehrung || 'EUR', z.status === 'bezahlt' ? 'bezahlt' : z.status === 'automatisch' ? 'Lastschrift' : z.status === 'offen' ? 'offen' : '', dde(z.faellig || ''), dde(z.bezahltAm || ''), z.konto || '', z.bezahltBetrag !== undefined ? String(num(z.bezahltBetrag).toFixed(2)).replace('.', ',') : '', e.dateiname].map(q).join(';'); });
+  const head = ['Belegdatum', 'Lieferant', 'Rechnungsnr', 'Art', 'Belegtyp', 'Betrag', 'Währung', 'Zahlstatus', 'Fällig', 'Bezahlt am', 'Konto', 'Bezahlt Betrag', 'Datei'].map(q).join(';');
+  download(new Blob(['﻿' + [head, ...rows].join('\r\n')], { type: 'text/csv' }), `Eingangsbelege und Zahlungen ${today()}.csv`);
+}
+function zahlSettingsHtml() {
+  const z = S().zahlen || {};
+  return `<h2>Zu zahlen</h2><div class="card grid g3">
+    <div><label>Überweisungstag</label><select data-act="z-tag">${[1, 2, 3, 4, 5].map(d => `<option value="${d}" ${d === zahlTag() ? 'selected' : ''}>${WTAGE[d]}</option>`).join('')}</select></div>
+    <div><label>Erinnerung per Mail</label><select data-act="z-mail"><option value="1" ${z.mail !== false ? 'selected' : ''}>an</option><option value="0" ${z.mail === false ? 'selected' : ''}>aus</option></select></div>
+    <div><label>Kalendereintrag „Überweisungen“</label><select data-act="z-kal"><option value="1" ${z.kalender !== false ? 'selected' : ''}>an (Google Kalender)</option><option value="0" ${z.kalender === false ? 'selected' : ''}>aus</option></select></div>
+    <div class="span2"><label>Konten / Zahlungswege (einer pro Zeile)</label><textarea id="zkonten" style="min-height:90px">${esc(zahlKonten().join('\n'))}</textarea></div>
+    <div class="small muted" style="align-self:end">Das erste Konto wird für Überweisungen und die SEPA-Datei verwendet (IBAN aus „Firma &amp; Briefpapier“).</div>
+  </div>`;
+}
+async function zahlEinstellungenSenden(jetzt) { const z = S().zahlen || {}; try { await srv('zahlEinstellungen', { zahltag: zahlTag(), kalender: z.kalender !== false, zahlmail: z.mail !== false, jetzt: !!jetzt }); } catch (e) { toast('Server-Einstellung fehlgeschlagen: ' + e.message, true); } }
 let SUCHQ = '';
 function viewSuche() {
   if (srvOk() && !EIN.liste && !EIN.laden && !EIN.err) setTimeout(() => einLaden(), 0);
@@ -720,6 +939,7 @@ function route() {
   else if (view === 'uebersicht') app.innerHTML = viewUebersicht();
   else if (view === 'eingang') app.innerHTML = viewEingang();
   else if (view === 'suche') { app.innerHTML = viewSuche(); }
+  else if (view === 'zahlen') app.innerHTML = viewZahlen();
   if (FS.supported && !FS.ok) app.insertAdjacentHTML('afterbegin', `<div class="banner" style="background:#f6dedb;border-color:#e3b3ad"><b>Achtung:</b> Daten und PDFs werden gerade <b>nicht</b> im OneDrive-Ordner gespeichert${FS.handle ? ` (Ordner „${esc(FS.handle.name)}“ ist nicht freigegeben)` : ''}.<button class="btn pri sm" data-act="${FS.handle ? 'folder' : 'folder-new'}">${FS.handle ? 'Ordner verbinden' : 'OneDrive-Ordner wählen'}</button></div>`);
   if (!srvOk()) app.insertAdjacentHTML('afterbegin', `<div class="banner" data-syncbanner="1"><span><b>Abgleich Handy ↔ PC</b> ist auf diesem Gerät noch nicht eingerichtet.</span><a class="btn pri sm" href="#/einstellungen">Einrichten</a></div>`);
   const side = $('.side'); if (side) { side.classList.remove('more-open'); const mb = $('.more-btn'); if (mb) mb.classList.toggle('on', !!side.querySelector('a.more-item.on')); }
@@ -924,7 +1144,7 @@ function viewSettings() {
     : '<p style="margin:0">Dieser Browser kann nicht direkt in Ordner speichern. Bitte am PC Chrome oder Edge verwenden. Bis dahin: regelmäßig unten „Sicherung exportieren“.</p>'}
   </div>
   ${syncSettingsHtml()}
-  ${srvOk() ? einSettingsHtml() : ''}
+  ${srvOk() ? einSettingsHtml() + zahlSettingsHtml() : ''}
   <h2>Firma &amp; Briefpapier</h2><div class="card grid g3">
     ${f('firma.name', 'Firmenname', F.name)}${f('firma.strasse', 'Straße', F.strasse)}${f('firma.plzOrt', 'PLZ Ort', F.plzOrt)}
     ${f('firma.gf', 'Geschäftsführer', F.gf)}${f('firma.registergericht', 'Registergericht', F.registergericht)}${f('firma.hrb', 'Handelsregister', F.hrb)}
@@ -1190,7 +1410,8 @@ function viewUebersicht() {
   const kd = {}; re.forEach(b => { const k = kundeVon(b) || '–'; kd[k] = (kd[k] || 0) + calc(b).netto; });
   const top = Object.entries(kd).filter(t => t[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 5), topMax = Math.max(1, ...top.map(t => t[1]));
   const einNeu = (EIN.liste || []).filter(e => e.status === 'neu').length;
-  return `${einNeu ? `<div class="banner"><span><b>${einNeu} neue${einNeu === 1 ? 'r Eingangsbeleg' : ' Eingangsbelege'}</b> zu prüfen.</span><a class="btn pri sm" href="#/eingang">Jetzt prüfen</a></div>` : ''}<div class="bar"><h1 style="margin:0">Übersicht</h1><span class="grow"></span><select data-act="uj" style="width:auto">${jahre.map(j => `<option ${j === y ? 'selected' : ''}>${j}</option>`).join('')}</select></div>
+  const zg = EIN.liste ? zGruppen() : null, zfl = zg ? [...zg.ueber, ...zg.dringend, ...zg.zahltag] : [];
+  return `${zfl.length ? `<div class="banner"${zg.ueber.length || zg.dringend.length ? ' style="background:#f6dedb;border-color:#e3b3ad"' : ''}><span><b>${zfl.length} Rechnung${zfl.length === 1 ? '' : 'en'} bis ${WTAGE[zahlTag()]}, ${dde(zg.zt)} zu zahlen</b> (${eur(zfl.reduce((s2, e) => s2 + (e.waehrung === 'USD' ? 0 : zBetrag(e)), 0))})${zg.ueber.length ? ` – davon ${zg.ueber.length} überfällig` : ''}.</span><a class="btn pri sm" href="#/zahlen">Ansehen</a></div>` : ''}${einNeu ? `<div class="banner"><span><b>${einNeu} neue${einNeu === 1 ? 'r Eingangsbeleg' : ' Eingangsbelege'}</b> zu prüfen.</span><a class="btn pri sm" href="#/eingang">Jetzt prüfen</a></div>` : ''}<div class="bar"><h1 style="margin:0">Übersicht</h1><span class="grow"></span><select data-act="uj" style="width:auto">${jahre.map(j => `<option ${j === y ? 'selected' : ''}>${j}</option>`).join('')}</select></div>
   <div class="kpis"><div class="kpi"><span>Umsatz netto ${y}</span><b>${eur(sum(umsatz))}</b></div><div class="kpi"><span>Umsatz brutto ${y}</span><b>${eur(re.reduce((s, b) => s + calc(b).brutto, 0))}</b></div><div class="kpi"><span>Zahlungseingang ${y}</span><b>${eur(sum(eingang))}</b></div><div class="kpi warn"><span>Offene Posten</span><b>${eur(offen)}</b></div><div class="kpi"><span>Rechnungen ${y}</span><b>${re.filter(b => b.art === 'rechnung').length}</b></div><div class="kpi"><span>Angebote angenommen</span><b>${angOk} von ${ang.length}</b></div></div>
   <div class="card"><b>Umsatz netto und Zahlungseingang je Monat</b><div class="legend"><span class="lg a"></span>Umsatz netto <span class="lg b"></span>Zahlungseingang</div>${barChart(umsatz, eingang)}</div>
   <h2>Top-Kunden ${y} (netto)</h2><div class="card">${top.length ? top.map(([k, v]) => `<div class="hbar"><span>${esc(k)}</span><div><i style="width:${Math.max(2, v / topMax * 100)}%"></i></div><b class="mono">${eur(v)}</b></div>`).join('') : '<div class="muted">Noch keine Rechnungen in diesem Jahr.</div>'}</div>`;
@@ -1260,6 +1481,9 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', async e => {
   const el = e.target;
+  if (el.dataset.act === 'z-ausw') { ZAUSW = ZAUSW || new Set(); el.checked ? ZAUSW.add(el.dataset.id) : ZAUSW.delete(el.dataset.id); return; }
+  if (el.dataset.act === 'z-tag' || el.dataset.act === 'z-mail' || el.dataset.act === 'z-kal') { const z = { ...(S().zahlen || {}) }; if (el.dataset.act === 'z-tag') z.tag = num(el.value); if (el.dataset.act === 'z-mail') z.mail = el.value === '1'; if (el.dataset.act === 'z-kal') z.kalender = el.value === '1'; S().zahlen = z; await save(); await zahlEinstellungenSenden(true); toast('Gespeichert'); return; }
+  if (el.id === 'zkonten') { S().zahlen = { ...(S().zahlen || {}), konten: el.value.split('\n').map(x => x.trim()).filter(Boolean) }; await save(); toast('Konten gespeichert'); return; }
   if (el.id === 'eintypen') { S().eingang = { ...(S().eingang || {}), typen: el.value.split('\n').map(x => x.trim()).filter(Boolean) }; await save(); toast('Belegtypen gespeichert'); return; }
   if (el.dataset.s) { // Einstellungen
     const path = el.dataset.s.split('.'); let o = S(); while (path.length > 1) o = o[path.shift()];
@@ -1306,6 +1530,12 @@ document.addEventListener('click', async e => {
       case 'pdf-alle': return pdfAlle(false);
       case 'pdf-drive': return pdfsNachDrive();
       case 'ein-sammeln': return einLaden(true);
+      case 'z-bezahlt': { const x = (EIN.liste || []).find(y => y.id === btn.dataset.id); if (x) zBezahltForm(x); return; }
+      case 'z-offen': { if (!confirm('Zahlung zurück auf „offen“ setzen?')) return; const j = await srv('zahlungSetzen', { id: btn.dataset.id, zahlung: { status: 'offen', bezahltAm: '', bezahltBetrag: null }, eintrag: { aktion: 'zurück auf offen', am: today() } }); EIN.liste = j.liste; return route(); }
+      case 'z-ausw': { ZAUSW = ZAUSW || new Set(); btn.checked ? ZAUSW.add(btn.dataset.id) : ZAUSW.delete(btn.dataset.id); return; }
+      case 'z-sepa': return zSepa();
+      case 'z-csv': return zCsv();
+      case 'ein-analyse': { btn.disabled = true; btn.textContent = 'Lese …'; try { const j = await srv('eingangAnalyse', { id: btn.dataset.id }); EIN.liste = j.liste; closeModal(); einOeffnen(btn.dataset.id); toast('Rechnung neu ausgelesen.'); } catch (err) { toast('Auslesen fehlgeschlagen: ' + err.message, true); btn.disabled = false; btn.textContent = 'PDF neu auslesen'; } return; }
       case 'ein-filter': { e.preventDefault(); EIN.filter = btn.dataset.f; return route(); }
       case 'sync': { if (!srvOk()) { location.hash = '#/einstellungen'; return; } const ok = await syncNow(); toast(ok ? 'Abgleich fertig – Handy und PC sind auf demselben Stand.' : 'Abgleich nicht möglich: ' + SYNC.err, !ok); return; }
       case 'srv-verbinden': return srvVerbinden($('#srvcode').value);
