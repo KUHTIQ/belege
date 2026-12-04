@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.13.0';
+const APPVERSION = '1.13.1';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -323,6 +323,14 @@ async function srvVerbinden(code) {
   try { const j = await srv('ping'); await kvSet('server', c); toast('Verbunden mit Google Drive von ' + j.konto + '.'); route(); await syncNow(); }
   catch (e) { SRV = alt; toast('Verbindung fehlgeschlagen: ' + e.message, true); }
 }
+async function verbindenAusHash() {
+  const vm = location.hash.match(/^#verbinden=(.+)$/); if (!vm) return;
+  history.replaceState(null, '', location.pathname + '#/einstellungen');
+  const c = codeLesen(decodeURIComponent(vm[1]));
+  if (!c) { toast('Der Verbindungslink ist ungültig.', true); return route(); }
+  if (!srvOk() || SRV.url !== c.url || SRV.key !== c.key) await kvSet('syncBase', null);
+  await srvVerbinden(codeVon(c));
+}
 function neuerSchluessel() { const a = new Uint8Array(24); crypto.getRandomValues(a); return Array.from(a, x => 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[x % 57]).join(''); }
 async function serverCode() { let k = await kvGet('serverKeyNeu'); if (!k) { k = neuerSchluessel(); await kvSet('serverKeyNeu', k); } return SERVER_GS.replace('__KEY__', k); }
 function geraeteLink() { return location.origin + location.pathname + '#verbinden=' + encodeURIComponent(codeVon(SRV)); }
@@ -445,6 +453,7 @@ function download(blob, name) { const a = document.createElement('a'); a.href = 
 // ---------- Router ----------
 let CUR = null; // aktueller Beleg im Editor
 function route() {
+  if (/^#verbinden=/.test(location.hash)) { verbindenAusHash(); return; }
   const h = location.hash.replace(/^#\/?/, '') || 'uebersicht';
   const [view, arg] = h.split('/');
   document.querySelectorAll('.side a').forEach(a => a.classList.toggle('on', a.dataset.nav === (view === 'belege' ? arg : view === 'beleg' ? (belegById(arg)?.art === 'storno' ? 'rechnung' : belegById(arg)?.art) : view)));
