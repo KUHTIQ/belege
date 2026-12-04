@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.18.0';
+const APPVERSION = '1.18.1';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -401,6 +401,7 @@ function analyseNachholen(max) {
 }
 function tagPlus(datum, n) { const d = new Date(datum + 'T12:00:00'); d.setDate(d.getDate() + n); return Utilities.formatDate(d, 'Europe/Berlin', 'yyyy-MM-dd'); }
 function datumLesen(s) { const m = String(s).match(/(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{2,4})/); if (!m) return ''; const y = m[3].length === 2 ? '20' + m[3] : m[3]; return y + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2); }
+function ibanOk(i) { if (/^DE/.test(i) && !/^DE\d{20}$/.test(i)) return false; const r = (i.slice(4) + i.slice(0, 4)).replace(/[A-Z]/g, c => String(c.charCodeAt(0) - 55)); let m = 0; for (const c of r) m = (m * 10 + Number(c)) % 97; return m === 1; }
 function zahlungRaten(t, datum, rnr, lieferant) {
   const z = { status: 'offen', weg: 'ueberweisung', faellig: '', skontoProz: 0, skontoBis: '', iban: '', empfaenger: lieferant || '', zweck: rnr ? 'Rechnung ' + rnr : '', quelle: 'automatisch' };
   if (/lastschrift|sepa-?mandat|mandatsreferenz|wird[^.\n]{0,60}(abgebucht|eingezogen)|buchen[^.\n]{0,40}\bab\b|direct debit|bankeinzug/i.test(t)) { z.status = 'automatisch'; z.weg = 'lastschrift'; }
@@ -412,7 +413,7 @@ function zahlungRaten(t, datum, rnr, lieferant) {
   if ((m = t.match(/(\d{1,3})\s*tag[^\n\d]{0,50}?(\d{1,2}(?:[.,]\d{1,2})?)\s*%\s*skonto/i))) { z.skontoProz = Number(m[2].replace(',', '.')); z.skontoBis = tagPlus(datum, Number(m[1])); }
   else if ((m = t.match(/(\d{1,2}(?:[.,]\d{1,2})?)\s*%\s*skonto[^\n\d]{0,60}?(\d{1,3})\s*tag/i))) { z.skontoProz = Number(m[1].replace(',', '.')); z.skontoBis = tagPlus(datum, Number(m[2])); }
   else if ((m = t.match(/(\d{1,2}(?:[.,]\d{1,2})?)\s*%\s*skonto[^\n]{0,40}?(\d{1,2}\.\s?\d{1,2}\.\s?\d{2,4})/i))) { z.skontoProz = Number(m[1].replace(',', '.')); z.skontoBis = datumLesen(m[2]); }
-  const ibans = (t.match(/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7}(?:\s?[A-Z0-9]{1,4})?\b/g) || []).map(x => x.replace(/\s/g, '')).filter(x => x.length >= 15 && x.length <= 34 && x !== 'DE54511500180090978024');
+  const ibans = (t.match(/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7}(?:\s?[A-Z0-9]{1,4})?\b/g) || []).map(x => x.replace(/\s/g, '')).filter(x => x.length >= 15 && x.length <= 34 && x !== 'DE54511500180090978024' && ibanOk(x));
   if (ibans.length) z.iban = ibans[0];
   if (z.status === 'offen' && !z.faellig) z.faellig = tagPlus(datum, 14);
   if (z.status === 'automatisch' && !z.faellig) z.faellig = datum;
