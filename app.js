@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.13.2';
+const APPVERSION = '1.14.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -280,7 +280,8 @@ function syncNow() {
         const g = await srv('get', { pfad: [DATAFILE] }), base = await kvGet('syncBase');
         if (g.data) {
           const rem = JSON.parse(g.data);
-          merged = migrate((!base && !loc.belege.length) ? rem : mergeData(base, loc, rem));
+          const re = num(rem.epoche), le = num(loc.epoche);
+          merged = migrate(re > le ? rem : le > re ? loc : (!base && !loc.belege.length) ? rem : mergeData(base, loc, rem));
           if (stj(stripSaved(merged)) === stj(stripSaved(rem))) break;
         } else merged = loc;
         merged.savedAt = new Date().toISOString();
@@ -698,6 +699,9 @@ function viewSettings() {
     <label class="btn" style="margin:0;color:inherit;font-size:inherit">Sicherung importieren<input type="file" accept=".json,application/json" data-act="import" hidden></label>
     <span class="grow"></span>${INSTALL ? '<button class="btn gold" data-act="install">Als App installieren</button>' : ''}
   </div>
+  <details style="margin-top:16px"><summary class="small muted">Gefahrenbereich</summary><div class="card" style="margin-top:8px;border-color:#e3b3ad">
+    <p style="margin-top:0"><b>Alle Belege löschen und Nummern neu starten</b><br><span class="small muted">Löscht alle Angebote, Aufträge, Rechnungen, Stornos, Spenden und Zahlungen – auf allen verbundenen Geräten. Kunden, Artikel und Einstellungen bleiben. Die Nummern beginnen wieder bei 0001. Vorher wird automatisch eine Sicherung heruntergeladen.</span></p>
+    <button class="btn danger" data-act="reset-belege">Alle Belege löschen …</button></div></details>
   <p class="small muted">KUHTIQ Belege ${APPVERSION} · Daten zuletzt gespeichert: ${DB.data.savedAt ? new Date(DB.data.savedAt).toLocaleString('de-DE') : '–'}</p>`;
 }
 
@@ -1072,6 +1076,18 @@ document.addEventListener('click', async e => {
       case 'mail': return mailForm(CUR);
       case 'vorlage-new': return vorlageForm(null);
       case 'vorlage-edit': return vorlageForm(S().mail.vorlagen.find(v => v.id === btn.dataset.id));
+      case 'reset-belege': {
+        const n = DB.data.belege.length;
+        if (prompt(`Wirklich alle ${n} Belege auf allen Geräten löschen und die Nummern neu starten?\n\nZum Bestätigen bitte LÖSCHEN eintippen:`) !== 'LÖSCHEN') return toast('Abgebrochen – nichts gelöscht.');
+        download(new Blob([JSON.stringify(DB.data, null, 1)], { type: 'application/json' }), `kuhtiq-sicherung-vor-loeschen-${today()}.json`);
+        const y = new Date().getFullYear();
+        DB.data.belege = [];
+        for (const z of Object.values(S().nummern.zaehler)) { z.jahr = y; z.naechste = 1; }
+        DB.data.epoche = num(DB.data.epoche) + 1;
+        await save(); route();
+        if (srvOk()) { const ok = await syncNow(); return toast(ok ? `${n} Belege gelöscht – auch auf den anderen Geräten. Nummern starten wieder bei 0001.` : 'Lokal gelöscht, Abgleich aber fehlgeschlagen: ' + SYNC.err, !ok); }
+        return toast(`${n} Belege gelöscht. Nummern starten wieder bei 0001.`);
+      }
       case 'export': { download(new Blob([JSON.stringify(DB.data, null, 1)], { type: 'application/json' }), `kuhtiq-sicherung-${today()}.json`); return; }
       case 'install': { if (INSTALL) { INSTALL.prompt(); INSTALL = null; } return; }
     }
