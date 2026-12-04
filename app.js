@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.11.0';
+const APPVERSION = '1.13.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -126,10 +126,11 @@ async function folderConnect(pickNew) {
   renderStorage(); route();
 }
 async function pdfAlle(leise) {
-  if (!FS.ok) return 0;
+  if (!FS.ok) { if (!leise) await pdfsNachDrive(); return 0; }
   let n = 0;
   for (const b of DB.data.belege.filter(x => x.nummer)) { try { await writePath(pdfPfad(b), await pdfBlob(b)); b.pdfAbgelegt = FS.handle.name + ' › ' + pdfPfad(b).join(' › '); n++; } catch (e) { if (!leise) toast('Fehler bei ' + pdfName(b) + ': ' + e.message, true); } }
   await save(); if (!leise || n) toast(n + ' PDF(s) im Ordner „' + FS.handle.name + '“ abgelegt (sortiert nach Belegart › Jahr).');
+  if (!leise && srvOk()) await pdfsNachDrive();
   return n;
 }
 async function folderSync() {
@@ -150,6 +151,7 @@ async function save() {
   await kvSet('data', DB.data);
   if (FS.ok) { try { await folderWrite(); FS.error = ''; } catch (e) { FS.ok = false; FS.error = e.message; toast('Speichern im Ordner fehlgeschlagen – Daten sind lokal gesichert. ' + e.message, true); } }
   renderStorage();
+  syncSoon();
 }
 function renderStorage() {
   const el = $('#storage'); if (!el) return;
@@ -158,6 +160,206 @@ function renderStorage() {
   else if (FS.handle) el.innerHTML = `<span class="dot"></span>Ordner nicht verbunden<button class="btn sm" data-act="folder">„${esc(FS.handle.name)}“ verbinden</button>`;
   else el.innerHTML = `<span class="dot"></span>Noch kein Speicherordner<button class="btn sm" data-act="folder-new">OneDrive-Ordner wählen</button>`;
 }
+
+// ---------- Abgleich Handy <-> PC (eigener Server per Google Apps Script, ohne Anmeldung) ----------
+const SERVER_GS = String.raw`// KUHTIQ Belege – Server für den Abgleich Handy <-> PC und den Mailversand.
+// Läuft in Ihrem Google-Konto. Bitte nicht weitergeben: enthält Ihren Zugangsschlüssel.
+const SCHLUESSEL = '__KEY__';
+const ORDNER = 'KUHTIQ Belege';
+
+function doGet() { return ContentService.createTextOutput('KUHTIQ Belege Server läuft.'); }
+
+function doPost(e) {
+  let r;
+  try { r = JSON.parse(e.postData.contents); } catch (x) { return aus({ ok: false, err: 'Ungültige Anfrage' }); }
+  if (r.key !== SCHLUESSEL) return aus({ ok: false, err: 'Falscher Schlüssel' });
+  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail() });
+    if (r.cmd === 'get') { const f = datei(r.pfad); return aus({ ok: true, data: f ? f.getBlob().getDataAsString('UTF-8') : null, ver: ver(r.pfad) }); }
+    if (r.cmd === 'put') {
+      if (r.ver !== undefined && r.ver !== ver(r.pfad)) return aus({ ok: false, konflikt: true });
+      schreiben(r.pfad, Utilities.newBlob(r.text, 'application/json', name(r.pfad)), r.text);
+      return aus({ ok: true, ver: ver(r.pfad, true) });
+    }
+    if (r.cmd === 'pdf') { schreiben(r.pfad, Utilities.newBlob(Utilities.base64Decode(r.b64), 'application/pdf', name(r.pfad))); return aus({ ok: true }); }
+    if (r.cmd === 'gibts') return aus({ ok: true, ja: !!datei(r.pfad) });
+    if (r.cmd === 'mail') return aus(mail(r));
+    return aus({ ok: false, err: 'Unbekannter Befehl' });
+  } catch (x) {
+    return aus({ ok: false, err: String((x && x.message) || x) });
+  } finally { lock.releaseLock(); }
+}
+
+function aus(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+function name(p) { return p[p.length - 1]; }
+function ver(p, neu) {
+  const P = PropertiesService.getScriptProperties(), k = 'v:' + p.join('/');
+  let v = Number(P.getProperty(k) || 0);
+  if (neu) P.setProperty(k, String(++v));
+  return v;
+}
+function ordner(teile, anlegen) {
+  const root = DriveApp.getRootFolder(), it = root.getFoldersByName(ORDNER);
+  let d = it.hasNext() ? it.next() : (anlegen ? root.createFolder(ORDNER) : null);
+  for (const t of teile) {
+    if (!d) return null;
+    const i = d.getFoldersByName(t);
+    d = i.hasNext() ? i.next() : (anlegen ? d.createFolder(t) : null);
+  }
+  return d;
+}
+function datei(p) {
+  const d = ordner(p.slice(0, -1), false);
+  if (!d) return null;
+  const i = d.getFilesByName(name(p));
+  return i.hasNext() ? i.next() : null;
+}
+function schreiben(p, blob, text) {
+  const d = ordner(p.slice(0, -1), true), i = d.getFilesByName(name(p));
+  if (i.hasNext()) { const f = i.next(); if (text !== undefined) { f.setContent(text); return; } f.setTrashed(true); }
+  d.createFile(blob);
+}
+function mail(r) {
+  const ich = Session.getEffectiveUser().getEmail(), von = r.von || ich;
+  const o = { attachments: [Utilities.newBlob(Utilities.base64Decode(r.pdf), 'application/pdf', r.dateiname)] };
+  if (r.cc) o.cc = r.cc;
+  if (von !== ich) o.from = von;
+  let sig = '';
+  try { const sa = Gmail.Users.Settings.SendAs.get('me', von); if (sa.displayName) o.name = sa.displayName; if (r.signatur) sig = sa.signature || ''; } catch (x) { }
+  o.htmlBody = r.html + (sig ? '<br><div>' + sig + '</div>' : '');
+  GmailApp.sendEmail(r.an, r.betreff, r.text, o);
+  return { ok: true, signatur: !!sig };
+}
+`;
+let SRV = null;
+const SYNC = { state: 'aus', last: null, err: '', busy: null, timer: null };
+const srvOk = () => !!(SRV && SRV.url && SRV.key);
+const stripSaved = d => { const c = { ...d }; delete c.savedAt; return c; };
+const stj = o => JSON.stringify(o);
+function codeLesen(t) { const m = String(t || '').trim().match(/^(https:\/\/script\.google\.com\/[^\s#]+\/exec)#([A-Za-z0-9]{20,})$/); return m ? { url: m[1], key: m[2] } : null; }
+const codeVon = c => c.url + '#' + c.key;
+async function srv(cmd, data = {}) {
+  let r;
+  try { r = await fetch(SRV.url, { method: 'POST', body: JSON.stringify({ ...data, cmd, key: SRV.key }) }); } catch (e) { throw new Error(navigator.onLine === false ? 'Keine Internetverbindung' : 'Server nicht erreichbar'); }
+  let j; try { j = await r.json(); } catch { throw new Error('Server antwortet nicht richtig (Web-App für „Jeder“ freigegeben?)'); }
+  if (!j.ok && !j.konflikt) throw new Error(j.err || 'Unbekannter Serverfehler');
+  return j;
+}
+function mergeList(base, loc, rem) {
+  const B = new Map((base || []).map(x => [x.id, stj(x)])), R = new Map(rem.map(x => [x.id, x])), out = [], seen = new Set();
+  for (const l of loc) {
+    seen.add(l.id); const r = R.get(l.id), b = B.get(l.id);
+    if (r) out.push(stj(r) !== b && stj(l) === b ? r : l);
+    else if (b === undefined || stj(l) !== b) out.push(l);
+  }
+  for (const r of rem) if (!seen.has(r.id)) { const b = B.get(r.id); if (b === undefined || stj(r) !== b) out.push(r); }
+  return out;
+}
+function mergeData(base, loc, rem) {
+  const m = { ...loc };
+  for (const k of ['kunden', 'artikel', 'belege']) m[k] = mergeList(base && base[k], loc[k] || [], rem[k] || []);
+  const bs = (base && base.settings) || {}, ls = loc.settings || {}, rs = rem.settings || {};
+  m.settings = { ...ls };
+  for (const k of new Set([...Object.keys(ls), ...Object.keys(rs)])) if (k in rs && stj(rs[k]) !== stj(bs[k]) && stj(ls[k]) === stj(bs[k])) m.settings[k] = rs[k];
+  m.settings.nummern = JSON.parse(stj(m.settings.nummern || {}));
+  const z = (m.settings.nummern.zaehler ||= {});
+  for (const s of [ls, rs]) for (const [a, c] of Object.entries((s.nummern && s.nummern.zaehler) || {})) { const cur = z[a]; if (!cur || c.jahr > cur.jahr || (c.jahr === cur.jahr && c.naechste > cur.naechste)) z[a] = { ...c }; }
+  m.settings.kundennrNaechste = Math.max(num(ls.kundennrNaechste), num(rs.kundennrNaechste)) || ls.kundennrNaechste;
+  return m;
+}
+function syncNow() {
+  if (!srvOk()) { SYNC.state = 'aus'; renderSync(); return Promise.resolve(false); }
+  if (SYNC.busy) return SYNC.busy;
+  SYNC.busy = (async () => {
+    try {
+      SYNC.state = 'laeuft'; renderSync();
+      let merged, loc;
+      for (let versuch = 0; ; versuch++) {
+        loc = JSON.parse(stj(DB.data));
+        const g = await srv('get', { pfad: [DATAFILE] }), base = await kvGet('syncBase');
+        if (g.data) {
+          const rem = JSON.parse(g.data);
+          merged = migrate((!base && !loc.belege.length) ? rem : mergeData(base, loc, rem));
+          if (stj(stripSaved(merged)) === stj(stripSaved(rem))) break;
+        } else merged = loc;
+        merged.savedAt = new Date().toISOString();
+        const p = await srv('put', { pfad: [DATAFILE], text: stj(merged), ver: g.ver });
+        if (!p.konflikt) break;
+        if (versuch >= 3) throw new Error('Daten wurden gleichzeitig geändert, bitte erneut abgleichen');
+      }
+      await kvSet('syncBase', JSON.parse(stj(merged)));
+      let nochmal = false;
+      if (stj(stripSaved(DB.data)) !== stj(stripSaved(loc))) { merged = mergeData(loc, DB.data, merged); nochmal = true; }
+      const changed = stj(stripSaved(merged)) !== stj(stripSaved(DB.data));
+      DB.data = merged; await kvSet('data', DB.data);
+      if (changed && FS.ok) { try { await folderWrite(); } catch { } }
+      SYNC.state = 'ok'; SYNC.last = new Date(); SYNC.err = '';
+      if (nochmal) syncSoon();
+      if (changed) { if (CUR) CUR = belegById(CUR.id) || CUR; const ae = document.activeElement; if (!(ae && ae.matches && ae.matches('input,textarea,select')) && $('#modal').hidden) route(); }
+      return true;
+    } catch (e) { SYNC.state = 'fehler'; SYNC.err = e.message; return false; }
+    finally { SYNC.busy = null; renderSync(); }
+  })();
+  return SYNC.busy;
+}
+function syncSoon() { clearTimeout(SYNC.timer); if (srvOk()) SYNC.timer = setTimeout(syncNow, 1500); }
+function syncText() { return !srvOk() ? '☁ Abgleich einrichten' : SYNC.state === 'ok' ? '☁ Abgeglichen ' + SYNC.last.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : SYNC.state === 'laeuft' ? '☁ Gleicht ab …' : SYNC.state === 'fehler' ? '☁ Offline – erneut' : '☁ Abgleich …'; }
+function renderSync() {
+  document.querySelectorAll('.sync').forEach(el => { el.innerHTML = `<button class="syncbtn ${srvOk() ? SYNC.state : 'aus'}" data-act="sync" title="${esc(SYNC.err || 'Handy und PC abgleichen')}">${syncText()}</button>`; });
+  if (srvOk()) document.querySelectorAll('[data-syncbanner]').forEach(e => e.remove());
+}
+async function srvPdf(b, blob) { await srv('pdf', { pfad: pdfPfad(b), b64: bytesB64(new Uint8Array(await blob.arrayBuffer())) }); return 'Google Drive › KUHTIQ Belege › ' + pdfPfad(b).join(' › '); }
+async function pdfsNachDrive() {
+  if (!srvOk()) return toast('Der Abgleich ist auf diesem Gerät noch nicht eingerichtet.', true);
+  let n = 0; toast('PDFs werden in Google Drive abgelegt …');
+  for (const b of DB.data.belege.filter(x => x.nummer)) { try { if (!(await srv('gibts', { pfad: pdfPfad(b) })).ja) { await srvPdf(b, await pdfBlob(b)); n++; } } catch (e) { return toast('Fehler bei ' + pdfName(b) + ': ' + e.message, true); } }
+  toast(n ? n + ' PDF(s) in Google Drive › KUHTIQ Belege abgelegt.' : 'Alle PDFs liegen schon in Google Drive.');
+}
+async function srvVerbinden(code) {
+  const c = codeLesen(code);
+  if (!c) return toast('Das ist kein gültiger Verbindungscode. Er sieht so aus: https://script.google.com/…/exec#Schlüssel', true);
+  const alt = SRV; SRV = c;
+  try { const j = await srv('ping'); await kvSet('server', c); toast('Verbunden mit Google Drive von ' + j.konto + '.'); route(); await syncNow(); }
+  catch (e) { SRV = alt; toast('Verbindung fehlgeschlagen: ' + e.message, true); }
+}
+function neuerSchluessel() { const a = new Uint8Array(24); crypto.getRandomValues(a); return Array.from(a, x => 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[x % 57]).join(''); }
+async function serverCode() { let k = await kvGet('serverKeyNeu'); if (!k) { k = neuerSchluessel(); await kvSet('serverKeyNeu', k); } return SERVER_GS.replace('__KEY__', k); }
+function geraeteLink() { return location.origin + location.pathname + '#verbinden=' + encodeURIComponent(codeVon(SRV)); }
+function qrZeigen() {
+  const el = $('#qr'); if (!el || !srvOk()) return;
+  const mal = () => { el.innerHTML = ''; new QRCode(el, { text: geraeteLink(), width: 180, height: 180, colorDark: '#004225' }); };
+  if (window.QRCode) return mal();
+  const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js'; sc.onload = mal; document.head.appendChild(sc);
+}
+function syncSettingsHtml() {
+  if (srvOk()) return `<h2>Abgleich Handy ↔ PC</h2><div class="card">
+    <p style="margin-top:0"><span class="dot ok"></span>Dieses Gerät gleicht automatisch über Ihr Google Drive ab (Ordner <b>KUHTIQ Belege</b>) – nach jeder Änderung, beim Öffnen und jede Minute. Keine Anmeldung nötig. Abgeschlossene PDFs landen dort ebenfalls, sortiert nach Belegart › Jahr.</p>
+    <div class="sync" style="margin-bottom:10px"></div>
+    <button class="btn pri" data-act="sync">Jetzt abgleichen</button> <button class="btn" data-act="pdf-drive">Alle PDFs in Google Drive ablegen</button>
+    <h3 style="margin:18px 0 6px;font-size:15px">Weiteres Gerät verbinden</h3>
+    <p class="small muted" style="margin-top:0">QR-Code mit der Handy-Kamera scannen – oder den Link auf dem anderen Gerät öffnen. Den Link nur an eigene Geräte geben.</p>
+    <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center"><div id="qr" style="background:#fff;padding:8px;border-radius:8px"></div>
+    <div style="flex:1;min-width:220px"><input readonly value="${esc(geraeteLink())}" onclick="this.select()"><button class="btn" style="margin-top:8px" data-act="link-kopieren">Link kopieren</button>
+    <button class="btn danger" style="margin-top:8px" data-act="srv-trennen">Dieses Gerät trennen</button></div></div>
+  </div>`;
+  return `<h2>Abgleich Handy ↔ PC</h2><div class="card">
+    <p style="margin-top:0"><span class="dot"></span>Dieses Gerät gleicht noch nicht ab.</p>
+    <p><b>Schon eingerichtet?</b> Verbindungscode hier einfügen (oder auf dem PC unter Einstellungen den QR-Code scannen):</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><input id="srvcode" placeholder="https://script.google.com/macros/s/…/exec#…" style="flex:1;min-width:220px"><button class="btn pri" data-act="srv-verbinden">Verbinden</button></div>
+    <details style="margin-top:14px"><summary><b>Erstmalig einrichten (einmalig, ca. 5 Minuten am PC)</b></summary>
+    <ol style="padding-left:20px;line-height:1.6">
+      <li><a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com › Neues Projekt</a> öffnen (als ${esc(S().mail.absender || 'admin@kuhtiq.de')}).</li>
+      <li>Den gesamten Text im Editor löschen und diesen Server-Code einfügen: <button class="btn sm" data-act="gs-kopieren">Server-Code kopieren</button></li>
+      <li>Links bei „Dienste“ auf <b>+</b> › <b>Gmail API</b> › Hinzufügen (für Signatur und Absendername).</li>
+      <li>Speichern, dann oben rechts <b>Bereitstellen › Neue Bereitstellung</b> › Typ <b>Web-App</b>: „Ausführen als: Ich“, „Zugriff: Jeder“ › Bereitstellen › Zugriff autorisieren.</li>
+      <li>Die angezeigte <b>Web-App-URL</b> kopieren und hier einfügen: <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><input id="srvurl" placeholder="https://script.google.com/macros/s/…/exec" style="flex:1;min-width:220px"><button class="btn pri" data-act="srv-url">Verbinden</button></div></li>
+    </ol></details>
+  </div>`;
+}
+setInterval(() => { if (document.visibilityState === 'visible' && srvOk()) syncNow(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && srvOk()) syncNow(); });
+window.addEventListener('online', () => { if (srvOk()) syncNow(); });
 
 // ---------- Rechnen ----------
 function calc(b) {
@@ -232,9 +434,11 @@ function pdfName(b) { return `${ART[b.art]} ${(b.nummer || 'Entwurf').replace(/[
 function pdfPfad(b) { return [b.art === 'storno' ? 'Stornorechnungen' : ARTPL[b.art], b.datum.slice(0, 4), pdfName(b)]; }
 async function storePdf(b, blob) {
   if (!FS.ok && FS.handle) { try { FS.ok = (await FS.handle.requestPermission({ mode: 'readwrite' })) === 'granted'; } catch { FS.ok = false; } if (FS.ok) { try { await folderSync(); } catch { } renderStorage(); } }
-  if (!FS.ok) { toast('Achtung: Kein OneDrive-Ordner verbunden – das PDF wird nur heruntergeladen (Ordner „Downloads“). Bitte oben „Ordner verbinden“ klicken.', true); return false; }
-  try { await writePath(pdfPfad(b), blob); b.pdfAbgelegt = FS.handle.name + ' › ' + pdfPfad(b).join(' › '); await kvSet('data', DB.data); return true; }
-  catch (e) { toast('PDF konnte nicht im Ordner gespeichert werden: ' + e.message, true); return false; }
+  const wo = [];
+  if (FS.ok) { try { await writePath(pdfPfad(b), blob); wo.push(FS.handle.name + ' › ' + pdfPfad(b).join(' › ')); } catch (e) { toast('PDF konnte nicht im OneDrive-Ordner gespeichert werden: ' + e.message, true); } }
+  if (srvOk()) { try { wo.push(await srvPdf(b, blob)); } catch (e) { toast('PDF konnte nicht in Google Drive gespeichert werden: ' + e.message, true); } }
+  if (!wo.length) { toast('Achtung: Das PDF wurde weder in OneDrive noch in Google Drive abgelegt, nur heruntergeladen.', true); return false; }
+  b.pdfAbgelegt = wo.join(' und '); await kvSet('data', DB.data); return true;
 }
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
 
@@ -250,13 +454,16 @@ function route() {
   else if (view === 'beleg') { CUR = belegById(arg); app.innerHTML = CUR ? viewEditor(CUR) : '<div class="empty">Beleg nicht gefunden.</div>'; }
   else if (view === 'kunden') app.innerHTML = viewKunden();
   else if (view === 'artikel') app.innerHTML = viewArtikel();
-  else if (view === 'einstellungen') app.innerHTML = viewSettings();
+  else if (view === 'einstellungen') { app.innerHTML = viewSettings(); setTimeout(qrZeigen, 0); }
   else if (view === 'zahlungen') app.innerHTML = viewZahlungen();
   else if (view === 'uebersicht') app.innerHTML = viewUebersicht();
   if (FS.supported && !FS.ok) app.insertAdjacentHTML('afterbegin', `<div class="banner" style="background:#f6dedb;border-color:#e3b3ad"><b>Achtung:</b> Daten und PDFs werden gerade <b>nicht</b> im OneDrive-Ordner gespeichert${FS.handle ? ` (Ordner „${esc(FS.handle.name)}“ ist nicht freigegeben)` : ''}.<button class="btn pri sm" data-act="${FS.handle ? 'folder' : 'folder-new'}">${FS.handle ? 'Ordner verbinden' : 'OneDrive-Ordner wählen'}</button></div>`);
+  if (!srvOk()) app.insertAdjacentHTML('afterbegin', `<div class="banner" data-syncbanner="1"><span><b>Abgleich Handy ↔ PC</b> ist auf diesem Gerät noch nicht eingerichtet.</span><a class="btn pri sm" href="#/einstellungen">Einrichten</a></div>`);
+  const side = $('.side'); if (side) { side.classList.remove('more-open'); const mb = $('.more-btn'); if (mb) mb.classList.toggle('on', !!side.querySelector('a.more-item.on')); }
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', route);
+document.addEventListener('click', e => { const m = e.target.closest('[data-more]'); if (m) { e.preventDefault(); $('.side').classList.toggle('more-open'); } else if (!e.target.closest('.side')) $('.side')?.classList.remove('more-open'); });
 
 // ---------- Ansicht: Belegliste ----------
 let LISTQ = '';
@@ -332,11 +539,11 @@ function viewEditor(b) {
     <div class="intern" id="intern">${internHtml(c)}</div>
     ${zahlungenHtml(b)}
     ${versandHtml(b)}
-    <div class="card grid">
-      <button class="btn" data-act="preview">PDF-Vorschau</button>
-      ${lock ? `<button class="btn pri" data-act="pdf">PDF herunterladen${FS.ok ? ' / im Ordner speichern' : ''}</button><button class="btn" data-act="copy">Als neuen Entwurf kopieren</button>`
-      : `<button class="btn pri" data-act="finalize">Abschließen &amp; Nummer vergeben</button>
-         <button class="btn danger" data-act="delete">Entwurf löschen</button>`}
+    <div class="card grid ed-actions">
+      <button class="btn" data-act="preview"><span class="lab-d">PDF-</span>Vorschau</button>
+      ${lock ? `<button class="btn pri" data-act="pdf"><span class="lab-d">PDF herunterladen${FS.ok ? ' / im Ordner speichern' : ''}</span><span class="lab-m">PDF</span></button><button class="btn" data-act="copy"><span class="lab-d">Als neuen Entwurf kopieren</span><span class="lab-m">Kopieren</span></button>`
+      : `<button class="btn pri" data-act="finalize"><span class="lab-d">Abschließen &amp; Nummer vergeben</span><span class="lab-m">Abschließen</span></button>
+         <button class="btn danger" data-act="delete"><span class="lab-d">Entwurf löschen</span><span class="lab-m">Löschen</span></button>`}
     </div>
   </div></div>`;
 }
@@ -453,6 +660,7 @@ function viewSettings() {
     <p class="small muted">Tipp: Wenn Chrome/Edge beim Verbinden fragt, „<b>Bei jedem Besuch zulassen</b>“ wählen – dann bleibt der Ordner auch nach einem Neustart verbunden.</p>`
     : '<p style="margin:0">Dieser Browser kann nicht direkt in Ordner speichern. Bitte am PC Chrome oder Edge verwenden. Bis dahin: regelmäßig unten „Sicherung exportieren“.</p>'}
   </div>
+  ${syncSettingsHtml()}
   <h2>Firma &amp; Briefpapier</h2><div class="card grid g3">
     ${f('firma.name', 'Firmenname', F.name)}${f('firma.strasse', 'Straße', F.strasse)}${f('firma.plzOrt', 'PLZ Ort', F.plzOrt)}
     ${f('firma.gf', 'Geschäftsführer', F.gf)}${f('firma.registergericht', 'Registergericht', F.registergericht)}${f('firma.hrb', 'Handelsregister', F.hrb)}
@@ -540,8 +748,8 @@ function viewZahlungen() {
   return `<h1>Zahlungen</h1>
   <div class="kpis"><div class="kpi"><span>Offen gesamt</span><b>${eur(offen)}</b></div><div class="kpi warn"><span>davon überfällig</span><b>${eur(ueber)}</b></div><div class="kpi"><span>Zahlungseingang ${y}</span><b>${eur(eing)}</b></div></div>
   <div class="bar"><div class="tabs">${tab('offen', 'Offen')}${tab('bezahlt', 'Bezahlt')}${tab('alle', 'Alle')}</div><span class="grow"></span><button class="btn" data-act="csv">Als Tabelle exportieren (Excel)</button></div>
-  ${rows.length ? `<table class="list"><thead><tr><th>Rechnung</th><th>Kunde</th><th class="hide-m">Datum</th><th class="hide-m">Fällig</th><th class="r">Betrag</th><th class="r hide-m">Bezahlt</th><th class="r">Offen</th><th>Status</th><th></th></tr></thead><tbody>
-  ${rows.map(b => `<tr data-open="${b.id}"><td class="mono">${esc(b.nummer)}</td><td>${esc(kundeVon(b))}</td><td class="hide-m">${dde(b.datum)}</td><td class="hide-m">${dde(faellig(b))}</td><td class="r mono">${eur(calc(b).brutto)}</td><td class="r mono hide-m">${eur(bezahltAnz(b))}</td><td class="r mono">${eur(offenBetrag(b))}</td><td>${chipFor(b)}</td><td>${offenBetrag(b) > 0.005 ? `<button class="btn sm gold" data-act="zahlung" data-id="${b.id}">Zahlung</button>` : ''}</td></tr>`).join('')}
+  ${rows.length ? `<table class="list"><thead><tr><th>Rechnung</th><th>Kunde</th><th class="hide-m">Datum</th><th class="hide-m">Fällig</th><th class="r hide-m">Betrag</th><th class="r hide-m">Bezahlt</th><th class="r">Offen</th><th>Status</th><th></th></tr></thead><tbody>
+  ${rows.map(b => `<tr data-open="${b.id}"><td class="mono">${esc(b.nummer)}</td><td>${esc(kundeVon(b))}</td><td class="hide-m">${dde(b.datum)}</td><td class="hide-m">${dde(faellig(b))}</td><td class="r mono hide-m">${eur(calc(b).brutto)}</td><td class="r mono hide-m">${eur(bezahltAnz(b))}</td><td class="r mono">${eur(offenBetrag(b))}</td><td>${chipFor(b)}</td><td>${offenBetrag(b) > 0.005 ? `<button class="btn sm gold" data-act="zahlung" data-id="${b.id}">Zahlung</button>` : ''}</td></tr>`).join('')}
   </tbody></table>` : '<div class="empty">Keine Rechnungen in dieser Ansicht.</div>'}`;
 }
 function exportCsv() {
@@ -626,6 +834,19 @@ function mailForm(b) {
         await save(); route(); toast(w ? 'Gmail ist geöffnet. Bitte das heruntergeladene PDF in die Mail ziehen und senden.' : 'Bitte Pop-ups für diese App erlauben, damit Gmail sich öffnen kann.', !w); return true;
       }
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(fd.an.trim())) return toast('Bitte eine gültige E-Mail-Adresse eingeben.', true);
+      if (srvOk()) {
+        toast('Wird gesendet …');
+        try {
+          const blob = await pdfBlob(b);
+          const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222">${esc(fd.text).replace(/\r?\n/g, '<br>')}</div>`;
+          const j = await srv('mail', { an: fd.an.trim(), cc: fd.cc.trim(), betreff: fd.betreff, text: fd.text, html, von: S().mail.von || '', signatur: sigGmail(), dateiname: pdfName(b), pdf: bytesB64(new Uint8Array(await blob.arrayBuffer())) });
+          (b.versand ||= []).push({ datum: new Date().toISOString(), an: fd.an.trim(), betreff: fd.betreff });
+          if (FS.ok) { try { await writePath(pdfPfad(b), blob); } catch { } }
+          if (k && !k.email) k.email = fd.an.trim();
+          await save(); closeModal(); route(); toast(`${ART[b.art]} ${b.nummer} wurde an ${fd.an.trim()} gesendet${sigGmail() && !j.signatur ? ' (ohne Signatur – Gmail API im Server-Projekt hinzufügen)' : ''}.`, sigGmail() && !j.signatur);
+        } catch (e) { toast('Senden fehlgeschlagen: ' + e.message, true); }
+        return false;
+      }
       let token;
       try { await gisLaden(); token = await tokenHolen(); } catch (e) { return toast(e.message, true); }
       toast('Wird gesendet …');
@@ -812,6 +1033,13 @@ document.addEventListener('click', async e => {
       case 'folder': return folderConnect(false);
       case 'folder-new': return folderConnect(true);
       case 'pdf-alle': return pdfAlle(false);
+      case 'pdf-drive': return pdfsNachDrive();
+      case 'sync': { if (!srvOk()) { location.hash = '#/einstellungen'; return; } const ok = await syncNow(); toast(ok ? 'Abgleich fertig – Handy und PC sind auf demselben Stand.' : 'Abgleich nicht möglich: ' + SYNC.err, !ok); return; }
+      case 'srv-verbinden': return srvVerbinden($('#srvcode').value);
+      case 'srv-url': { const u = $('#srvurl').value.trim().replace(/[?#].*$/, ''); if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(u)) return toast('Bitte die Web-App-URL einfügen (endet auf /exec).', true); const k = await kvGet('serverKeyNeu'); if (!k) return toast('Bitte zuerst den Server-Code kopieren (Schritt 2).', true); return srvVerbinden(u + '#' + k); }
+      case 'gs-kopieren': { try { await navigator.clipboard.writeText(await serverCode()); toast('Server-Code kopiert – jetzt im Apps-Script-Editor einfügen.'); } catch { toast('Kopieren nicht möglich – bitte am PC in Chrome/Edge versuchen.', true); } return; }
+      case 'link-kopieren': { try { await navigator.clipboard.writeText(geraeteLink()); toast('Link kopiert.'); } catch { toast('Kopieren nicht möglich – Link bitte markieren und kopieren.', true); } return; }
+      case 'srv-trennen': { if (!confirm('Dieses Gerät vom Abgleich trennen? Die Daten bleiben auf dem Gerät und in Google Drive erhalten.')) return; SRV = null; await kvSet('server', null); await kvSet('syncBase', null); SYNC.state = 'aus'; route(); renderSync(); return; }
       case 'new': { const b = newBeleg(btn.dataset.art); await save(); location.hash = '#/beleg/' + b.id; setTimeout(() => $('#kq')?.focus(), 50); return; }
       case 'kunde-new': return kundeForm(null);
       case 'artikel-new': return artikelForm(null);
@@ -854,6 +1082,9 @@ async function finalize(b) {
   if (probs.length) return toast(probs.join(' '), true);
   const what = previewNumber(b.art);
   if (!confirm(`${ART[b.art]} abschließen?\n\nDie Nummer wird vergeben (voraussichtlich ${what}) und der Beleg kann danach nicht mehr geändert werden.`)) return;
+  if (srvOk() && !(await syncNow()) && !confirm(`Der Abgleich mit Google Drive hat nicht geklappt (${SYNC.err}).\n\nTrotzdem abschließen? Wenn auf dem anderen Gerät gleichzeitig ein Beleg abgeschlossen wurde, kann eine Nummer doppelt vergeben werden.`)) return;
+  b = belegById(b.id) || b; if (CUR && CUR.id === b.id) CUR = b;
+  if (b.nummer) { route(); return toast(`Dieser Beleg wurde schon auf einem anderen Gerät abgeschlossen (${b.nummer}).`, true); }
   b.adresse = kundeAddress(kundeById(b.kundeId));
   if (b.art === 'rechnung' && !b.leistungsdatum) b.leistungsdatum = b.datum;
   assignNumber(b);
@@ -867,6 +1098,9 @@ async function finalize(b) {
 }
 async function storno(b) {
   if (!confirm(`Rechnung ${b.nummer} stornieren?\n\nEs wird eine Stornorechnung mit negativen Beträgen erstellt. Die Original-Rechnung bleibt erhalten.`)) return;
+  if (srvOk() && !(await syncNow()) && !confirm(`Der Abgleich mit Google Drive hat nicht geklappt (${SYNC.err}).\n\nTrotzdem stornieren? Es kann eine Nummer doppelt vergeben werden.`)) return;
+  b = belegById(b.id) || b;
+  if (b.status === 'storniert') { route(); return toast('Diese Rechnung wurde schon storniert.', true); }
   const s = newBeleg('storno');
   Object.assign(s, { kundeId: b.kundeId, adresse: b.adresse, positionen: b.positionen.map(p => ({ ...p, menge: -num(p.menge) })), gesamtrabatt: b.gesamtrabatt, vorgang: b.vorgang, vorgangRechnung: b.nummer, bezugId: b.id, leistungsdatum: b.leistungsdatum || b.datum, steuerhinweis: b.steuerhinweis, bezug: `Storno zur Rechnung ${b.nummer} vom ${dde(b.datum)}`, hinweise: 'Der Betrag wird verrechnet bzw. erstattet.' });
   assignNumber(s); s.status = 'offen'; s.abgeschlossen = new Date().toISOString();
@@ -894,6 +1128,11 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.ser
   try { DB.data = await kvGet('data'); } catch { }
   DB.data = DB.data ? migrate(DB.data) : defaultData();
   if (!DB.data.savedAt) await kvSet('data', DB.data);
+  try { SRV = (await kvGet('server')) || null; } catch { }
+  const vm = location.hash.match(/^#verbinden=(.+)$/);
+  if (vm) { history.replaceState(null, '', location.pathname + '#/uebersicht'); const c = codeLesen(decodeURIComponent(vm[1])); if (c) { SRV = c; await kvSet('server', c); await kvSet('syncBase', null); toast('Gerät verbunden – Daten werden abgeglichen …'); } else toast('Der Verbindungslink ist ungültig.', true); }
   try { await folderInit(); } catch (e) { toast('OneDrive-Ordner nicht lesbar: ' + e.message, true); }
   renderStorage(); route();
+  renderSync(); gisLaden().catch(() => { });
+  if (srvOk()) syncNow();
 })();
