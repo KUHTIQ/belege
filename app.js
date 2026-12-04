@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.13.1';
+const APPVERSION = '1.13.2';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -237,7 +237,7 @@ const SYNC = { state: 'aus', last: null, err: '', busy: null, timer: null };
 const srvOk = () => !!(SRV && SRV.url && SRV.key);
 const stripSaved = d => { const c = { ...d }; delete c.savedAt; return c; };
 const stj = o => JSON.stringify(o);
-function codeLesen(t) { const m = String(t || '').trim().match(/^(https:\/\/script\.google\.com\/[^\s#]+\/exec)#([A-Za-z0-9]{20,})$/); return m ? { url: m[1], key: m[2] } : null; }
+function codeLesen(t) { t = String(t || '').trim(); const k = t.match(/^([A-Za-z0-9_-]{30,})\.([A-Za-z0-9]{20,})$/); if (k) return { url: 'https://script.google.com/macros/s/' + k[1] + '/exec', key: k[2] }; const m = t.match(/^(https:\/\/script\.google\.com\/[^\s#]+\/exec)#([A-Za-z0-9]{20,})$/); return m ? { url: m[1], key: m[2] } : null; }
 const codeVon = c => c.url + '#' + c.key;
 async function srv(cmd, data = {}) {
   let r;
@@ -333,10 +333,10 @@ async function verbindenAusHash() {
 }
 function neuerSchluessel() { const a = new Uint8Array(24); crypto.getRandomValues(a); return Array.from(a, x => 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[x % 57]).join(''); }
 async function serverCode() { let k = await kvGet('serverKeyNeu'); if (!k) { k = neuerSchluessel(); await kvSet('serverKeyNeu', k); } return SERVER_GS.replace('__KEY__', k); }
-function geraeteLink() { return location.origin + location.pathname + '#verbinden=' + encodeURIComponent(codeVon(SRV)); }
+function geraeteLink() { const id = (SRV.url.match(/\/macros\/s\/([^/]+)\/exec$/) || [])[1]; return location.origin + location.pathname + '#verbinden=' + (id ? id + '.' + SRV.key : encodeURIComponent(codeVon(SRV))); }
 function qrZeigen() {
   const el = $('#qr'); if (!el || !srvOk()) return;
-  const mal = () => { el.innerHTML = ''; new QRCode(el, { text: geraeteLink(), width: 180, height: 180, colorDark: '#004225' }); };
+  const mal = () => { el.innerHTML = ''; try { new QRCode(el, { text: geraeteLink(), width: 200, height: 200, colorDark: '#000000', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.L }); } catch (e) { el.textContent = 'QR-Code konnte nicht erzeugt werden – bitte den Link nutzen.'; } };
   if (window.QRCode) return mal();
   const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js'; sc.onload = mal; document.head.appendChild(sc);
 }
