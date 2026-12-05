@@ -1,7 +1,7 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 /* KUHTIQ Belege – Kern: Hilfen, Datenmodell, Speicher, Rechnen, Kunden, Nummern, Belege, Router, Modal, Combo-Suche. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
-const APPVERSION = '1.25.3';
+const APPVERSION = '1.25.4';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -324,4 +324,16 @@ function themeSetzen(t) {
   try { localStorage.setItem('kuhtiq-theme', t); } catch (e) {}
   document.documentElement.dataset.theme = t;
   const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = t === 'dunkel' ? '#07110E' : '#004225';
+}
+
+// ---------- Speicher auf diesem Gerät (Einstellungen) ----------
+async function speicherAnzeigen() {
+  const el = document.getElementById('speicher'); if (!el) return;
+  const mb = n => (n / 1048576).toLocaleString('de-DE', { maximumFractionDigits: 1, minimumFractionDigits: 1 }) + ' MB';
+  let app = 0, daten = 0, gesamt = null;
+  try { daten = new Blob([JSON.stringify(DB.data || {})]).size; } catch { }
+  try { for (const k of await caches.keys()) { const c = await caches.open(k); for (const r of await c.keys()) { const x = await c.match(r); if (x) app += (await x.clone().blob()).size; } } } catch { }
+  try { if (navigator.storage && navigator.storage.estimate) gesamt = (await navigator.storage.estimate()).usage; } catch { }
+  if (!document.getElementById('speicher')) return;
+  el.innerHTML = `App-Dateien: <b>${mb(app)}</b> · Daten: <b>${mb(daten)}</b>${gesamt != null ? ` · insgesamt laut Browser: <b>${mb(gesamt)}</b>` : ''}`;
 }

@@ -185,10 +185,12 @@ function artikelForm(a) {
 
 // ---------- Einstellungen ----------
 function viewSettings() {
+  setTimeout(speicherAnzeigen, 0);
   const s = S(), F = s.firma, n = s.nummern, t = s.texte;
   const f = (path, lab, val, cls = '') => `<div class="${cls}"><label>${lab}</label><input data-s="${path}" value="${esc(val)}"></div>`;
   return `<h1>Einstellungen</h1>
   <h2>Darstellung</h2><div class="card"><div class="tabs">${[['dunkel', '☾ Dunkel'], ['hell', '☀ Hell']].map(([k, l]) => `<a href="#/einstellungen" data-act="theme" data-t="${k}" class="${themeAktuell() === k ? 'on' : ''}">${l}</a>`).join('')}</div><p class="small muted" style="margin-bottom:0">Gilt für dieses Gerät. Rechnungen und Angebote (PDF) bleiben immer im hellen KUHTIQ-Briefpapier.</p></div>
+  <h2>Speicher auf diesem Gerät</h2><div class="card"><p id="speicher" style="margin:0">Wird gemessen …</p><p class="small muted" style="margin-bottom:0">App-Dateien = die App selbst (für den schnellen Start). Daten = Rechnungen, Kunden usw., nötig zum Arbeiten. PDFs aus dem Eingang werden nicht dauerhaft gespeichert. In Downloads landet nur etwas, wenn Sie selbst auf „PDF“ oder „Export“ tippen.</p></div>
   <h2>Speicherort (OneDrive)</h2><div class="card">
     ${FS.supported ? `<p style="margin-top:0">Wählen Sie einen Ordner <b>in Ihrem OneDrive</b>, z. B. <i>OneDrive › KUHTIQ Belege</i>. Dort speichert die App automatisch alle Daten (${DATAFILE}), jeden Tag eine Sicherung im Unterordner „Sicherungen“ und jedes abgeschlossene PDF sortiert nach Belegart und Jahr (z. B. Rechnungen › 2026).</p>
     <p>${FS.ok ? `<span class="dot ok"></span>Verbunden mit <b>${esc(FS.handle.name)}</b>` : FS.handle ? `<span class="dot"></span>Ordner „${esc(FS.handle.name)}“ muss neu freigegeben werden.` : '<span class="dot"></span>Noch kein Ordner gewählt – Daten liegen nur in diesem Browser.'}</p>
