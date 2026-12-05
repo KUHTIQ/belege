@@ -23,7 +23,7 @@ Die `js/`-Dateien sind klassische Scripts (keine ES-Module) und teilen sich die 
 ## Bei jeder Änderung
 1. `APPVERSION` in `js/kern.js` und `CACHE` in `sw.js` hochzählen; neue Dateien in `sw.js` › `FILES` eintragen.
 2. `node --check` für geänderte Dateien.
-3. `python3 tests/regression.py` (braucht `pip install playwright` und `python3 -m playwright install chromium`).
+3. `python3 tests/regression.py` (braucht `pip install playwright` und `python3 -m playwright install chromium`). Läuft auch `tests/korrektur.py` mit: echter Server-Code im Browser mit nachgebildeten Google-Diensten (`tests/gs_attrappe.js`), prüft alle Korrektur-Wege im Eingang.
 4. Server geändert → Server-Version in `ping` hochzählen; `server/server.gs` darf keine Backticks und kein `${` enthalten.
 
 ## Design
