@@ -10,8 +10,8 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="styles.css">
-<script>/* Design-Vorschau: dunkles Theme nur mit ?theme=dunkel in der Adresse (nichts wird gespeichert) */
-try { if (new URLSearchParams(location.search).get('theme') === 'dunkel') { document.documentElement.dataset.theme = 'dunkel'; document.querySelector('meta[name=theme-color]').content = '#07110E'; } } catch (e) {}</script>
+<script>/* Darstellung: Standard dunkel; Wahl unter Einstellungen (gespeichert in diesem Browser), ?theme=hell|dunkel setzt sie ebenfalls */
+(function () { var t = 'dunkel'; try { var q = new URLSearchParams(location.search).get('theme'); if (q === 'hell' || q === 'dunkel') localStorage.setItem('kuhtiq-theme', q); if (localStorage.getItem('kuhtiq-theme') === 'hell') t = 'hell'; } catch (e) {} document.documentElement.dataset.theme = t; if (t === 'dunkel') document.querySelector('meta[name=theme-color]').content = '#07110E'; })();</script>
 </head>
 <body>
 <div class="shell">

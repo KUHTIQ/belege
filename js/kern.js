@@ -1,7 +1,7 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 /* KUHTIQ Belege – Kern: Hilfen, Datenmodell, Speicher, Rechnen, Kunden, Nummern, Belege, Router, Modal, Combo-Suche. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
-const APPVERSION = '1.24.2';
+const APPVERSION = '1.25.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -316,3 +316,12 @@ async function comboPick(type, id, text) {
   }
 }
 async function setKunde(k) { CUR.kundeId = k.id; if (num(k.rabatt) && !num(CUR.gesamtrabatt)) CUR.gesamtrabatt = num(k.rabatt); await save(); route(); }
+
+// ---------- Darstellung (hell/dunkel) ----------
+function themeAktuell() { return document.documentElement.dataset.theme === 'hell' ? 'hell' : 'dunkel'; }
+function themeSetzen(t) {
+  t = t === 'hell' ? 'hell' : 'dunkel';
+  try { localStorage.setItem('kuhtiq-theme', t); } catch (e) {}
+  document.documentElement.dataset.theme = t;
+  const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = t === 'dunkel' ? '#07110E' : '#004225';
+}

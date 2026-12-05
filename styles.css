@@ -327,3 +327,41 @@ html[data-theme="dunkel"] ::selection{background:rgba(242,194,48,.35)}
 }
 @keyframes kmehr{from{transform:translateY(30px);opacity:.4}to{transform:none;opacity:1}}
 @media (prefers-reduced-motion:reduce){html[data-theme="dunkel"] .side.more-open{animation:none}}
+
+/* ===== 1.25.0: Kennzahl-Kacheln mit Mini-Kurven, glänzende Diagramme, rundes „+“ in der Handy-Leiste ===== */
+:root{--spark-l1:#7FA892;--spark-l2:var(--brg);--spark-l3:var(--brg);--spark-f1:rgba(0,66,37,.18);--spark-f2:rgba(0,66,37,0);--spark-dot:var(--brg)}
+html[data-theme="dunkel"]{--spark-l1:#C9940F;--spark-l2:#F2C230;--spark-l3:#FFE596;--spark-f1:rgba(242,194,48,.38);--spark-f2:rgba(242,194,48,0);--spark-dot:#FFE596}
+.kpi .spark-box{position:relative;margin-top:8px}.kpi .spark{display:block;width:100%;height:34px;overflow:visible}.kpi .spark.leer{margin-top:8px}
+.spark-box .sp-punkt{position:absolute;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:var(--spark-dot)}
+.spark .sp-f1{stop-color:var(--spark-f1)}.spark .sp-f2{stop-color:var(--spark-f2)}
+.spark .sp-l1{stop-color:var(--spark-l1)}.spark .sp-l2{stop-color:var(--spark-l2)}.spark .sp-l3{stop-color:var(--spark-l3)}
+.spark .sp-linie{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.spark.leer line{stroke:var(--line);stroke-width:1;stroke-dasharray:3 4}
+html[data-theme="dunkel"] .spark .sp-linie{filter:drop-shadow(0 0 4px rgba(242,194,48,.75))}
+html[data-theme="dunkel"] .spark-box .sp-punkt{box-shadow:0 0 0 2px rgba(242,194,48,.25),0 0 10px 2px #F2C230}
+html[data-theme="dunkel"] .kpi.warn{--spark-l1:#B8741A;--spark-l2:#FFB547;--spark-l3:#FFD98A;--spark-f1:rgba(255,181,71,.32);--spark-f2:rgba(255,181,71,0);--spark-dot:#FFD98A}
+
+/* Diagramm: dunkel = Umsatz in Metallic-Gold, Zahlungseingang in Smaragd, mit Glanz */
+.chart .ga1,.chart .ga2,.chart .ga3{stop-color:var(--chart-a)}.chart .gb1,.chart .gb2{stop-color:var(--gold)}
+html[data-theme="dunkel"] .chart .ga1{stop-color:#FFE596}html[data-theme="dunkel"] .chart .ga2{stop-color:#F2C230}html[data-theme="dunkel"] .chart .ga3{stop-color:#9C7208}
+html[data-theme="dunkel"] .chart .gb1{stop-color:#5BF0B4}html[data-theme="dunkel"] .chart .gb2{stop-color:#0B6B41}
+html[data-theme="dunkel"] .chart .ba{fill:url(#kq-ga);filter:drop-shadow(0 0 6px rgba(242,194,48,.45))}
+html[data-theme="dunkel"] .chart .bb{fill:url(#kq-gb);filter:drop-shadow(0 0 6px rgba(75,227,166,.35))}
+html[data-theme="dunkel"] .chart .gl{stroke:rgba(242,194,48,.10)}
+html[data-theme="dunkel"] .lg.a{background:var(--gold-grad);box-shadow:0 0 8px rgba(242,194,48,.6)}
+html[data-theme="dunkel"] .lg.b{background:linear-gradient(180deg,#5BF0B4,#0B6B41);box-shadow:0 0 8px rgba(75,227,166,.5)}
+html[data-theme="dunkel"] .hbar div{background:rgba(242,194,48,.07);border-radius:6px}
+html[data-theme="dunkel"] .hbar i{background:linear-gradient(90deg,#9C7208,#F2C230 60%,#FFE596);border-radius:6px;box-shadow:0 0 10px rgba(242,194,48,.5),inset 0 1px 0 rgba(255,255,255,.45)}
+
+/* Handy: „Belege“ als rundes „+“ in der Mitte der Leiste */
+@media (max-width:720px){
+  .side a[data-nav="uebersicht"]{order:1}.side a[data-nav="angebot"]{order:2}.side a[data-nav="hinzu"]{order:3}
+  .side a[data-nav="rechnung"]{order:4}.side a[data-nav="eingang"]{order:5}.side .more-btn{order:6}
+  .side a[data-nav="hinzu"] .ic{width:48px;height:48px;border-radius:50%;display:flex;align-items:center;justify-content:center;margin:-22px 0 2px;font-size:26px;font-weight:700;line-height:1;background:var(--brg);color:#fff;box-shadow:0 4px 14px var(--shadow-4);border:3px solid var(--bg)}
+  .side a[data-nav="hinzu"]{overflow:visible}
+  html[data-theme="dunkel"] .side a[data-nav="hinzu"] .ic{background:var(--gold-grad);color:var(--on-gold);border-color:#07120E;box-shadow:0 0 18px rgba(242,194,48,.55),0 4px 14px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.6);text-shadow:none}
+  html[data-theme="dunkel"] .side a[data-nav="hinzu"].on::before{display:none}
+  html[data-theme="dunkel"] .side a[data-nav="hinzu"].on .ic{box-shadow:0 0 26px rgba(242,194,48,.85),0 4px 14px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.6)}
+}
+@media (max-width:720px){html[data-theme="dunkel"] .kpi b{font-size:18px;white-space:nowrap}.kpi b{white-space:nowrap}}
+@media (max-width:720px){.chart .ax{font-size:17px}}

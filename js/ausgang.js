@@ -188,6 +188,7 @@ function viewSettings() {
   const s = S(), F = s.firma, n = s.nummern, t = s.texte;
   const f = (path, lab, val, cls = '') => `<div class="${cls}"><label>${lab}</label><input data-s="${path}" value="${esc(val)}"></div>`;
   return `<h1>Einstellungen</h1>
+  <h2>Darstellung</h2><div class="card"><div class="tabs">${[['dunkel', '☾ Dunkel'], ['hell', '☀ Hell']].map(([k, l]) => `<a href="#/einstellungen" data-act="theme" data-t="${k}" class="${themeAktuell() === k ? 'on' : ''}">${l}</a>`).join('')}</div><p class="small muted" style="margin-bottom:0">Gilt für dieses Gerät. Rechnungen und Angebote (PDF) bleiben immer im hellen KUHTIQ-Briefpapier.</p></div>
   <h2>Speicherort (OneDrive)</h2><div class="card">
     ${FS.supported ? `<p style="margin-top:0">Wählen Sie einen Ordner <b>in Ihrem OneDrive</b>, z. B. <i>OneDrive › KUHTIQ Belege</i>. Dort speichert die App automatisch alle Daten (${DATAFILE}), jeden Tag eine Sicherung im Unterordner „Sicherungen“ und jedes abgeschlossene PDF sortiert nach Belegart und Jahr (z. B. Rechnungen › 2026).</p>
     <p>${FS.ok ? `<span class="dot ok"></span>Verbunden mit <b>${esc(FS.handle.name)}</b>` : FS.handle ? `<span class="dot"></span>Ordner „${esc(FS.handle.name)}“ muss neu freigegeben werden.` : '<span class="dot"></span>Noch kein Ordner gewählt – Daten liegen nur in diesem Browser.'}</p>
@@ -463,16 +464,33 @@ function viewUebersicht() {
   const top = Object.entries(kd).filter(t => t[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 5), topMax = Math.max(1, ...top.map(t => t[1]));
   const einNeu = (EIN.liste || []).filter(e => e.status === 'neu').length;
   const zg = EIN.liste ? zGruppen() : null, zfl = zg ? [...zg.ueber, ...zg.dringend, ...zg.zahltag] : [];
+  // Monatswerte für die Mini-Kurven (laufendes Jahr nur bis zum aktuellen Monat)
+  const bis = y === today().slice(0, 4) ? +today().slice(5, 7) : 12;
+  const brutto = Array(12).fill(0), anzRe = Array(12).fill(0), anzAng = Array(12).fill(0);
+  re.forEach(b => { const m = +b.datum.slice(5, 7) - 1; brutto[m] += calc(b).brutto; if (b.art === 'rechnung') anzRe[m]++; });
+  ang.forEach(b => { anzAng[+b.datum.slice(5, 7) - 1]++; });
+  let lauf = 0; const offenVerlauf = brutto.map((v, i) => (lauf += v - eingang[i], Math.max(0, lauf)));
   return `${zfl.length ? `<div class="banner${zg.ueber.length || zg.dringend.length ? ' err' : ''}"><span><b>${zfl.length} Rechnung${zfl.length === 1 ? '' : 'en'} bis ${WTAGE[zahlTag()]}, ${dde(zg.zt)} zu zahlen</b> (${eur(zfl.reduce((s2, e) => s2 + (e.waehrung === 'USD' ? 0 : zBetrag(e)), 0))})${zg.ueber.length ? ` – davon ${zg.ueber.length} überfällig` : ''}.</span><a class="btn pri sm" href="#/zahlen">Ansehen</a></div>` : ''}${einNeu ? `<div class="banner"><span><b>${einNeu} neue${einNeu === 1 ? 'r Eingangsbeleg' : ' Eingangsbelege'}</b> zu prüfen.</span><a class="btn pri sm" href="#/eingang">Jetzt prüfen</a></div>` : ''}<div class="bar"><h1 style="margin:0">Übersicht</h1><span class="grow"></span><select data-act="uj" style="width:auto">${jahre.map(j => `<option ${j === y ? 'selected' : ''}>${j}</option>`).join('')}</select></div>
-  <div class="kpis"><div class="kpi"><span>Umsatz netto ${y}</span><b>${eur(sum(umsatz))}</b></div><div class="kpi"><span>Umsatz brutto ${y}</span><b>${eur(re.reduce((s, b) => s + calc(b).brutto, 0))}</b></div><div class="kpi"><span>Zahlungseingang ${y}</span><b>${eur(sum(eingang))}</b></div><div class="kpi warn"><span>Offene Posten</span><b>${eur(offen)}</b></div><div class="kpi"><span>Rechnungen ${y}</span><b>${re.filter(b => b.art === 'rechnung').length}</b></div><div class="kpi"><span>Angebote angenommen</span><b>${angOk} von ${ang.length}</b></div></div>
+  <div class="kpis">${kpiKachel(`Umsatz netto ${y}`, eur(sum(umsatz)), umsatz.slice(0, bis))}${kpiKachel(`Umsatz brutto ${y}`, eur(sum(brutto)), brutto.slice(0, bis))}${kpiKachel(`Zahlungseingang ${y}`, eur(sum(eingang)), eingang.slice(0, bis))}${kpiKachel('Offene Posten', eur(offen), offenVerlauf.slice(0, bis), 'warn')}${kpiKachel(`Rechnungen ${y}`, re.filter(b => b.art === 'rechnung').length, anzRe.slice(0, bis))}${kpiKachel('Angebote angenommen', `${angOk} von ${ang.length}`, anzAng.slice(0, bis))}</div>
   <div class="card"><b>Umsatz netto und Zahlungseingang je Monat</b><div class="legend"><span class="lg a"></span>Umsatz netto <span class="lg b"></span>Zahlungseingang</div>${barChart(umsatz, eingang)}</div>
   <h2>Top-Kunden ${y} (netto)</h2><div class="card">${top.length ? top.map(([k, v]) => `<div class="hbar"><span>${esc(k)}</span><div><i style="width:${Math.max(2, v / topMax * 100)}%"></i></div><b class="mono">${eur(v)}</b></div>`).join('') : '<div class="muted">Noch keine Rechnungen in diesem Jahr.</div>'}</div>`;
+}
+// Kennzahl-Kachel mit Mini-Kurve (eigenes SVG, Farben über CSS-Variablen --spark-*)
+let SPARK_ID = 0;
+function kpiKachel(titel, wert, reihe, cls = '') { return `<div class="kpi${cls ? ' ' + cls : ''}"><span>${titel}</span><b>${wert}</b>${sparkline(reihe)}</div>`; }
+function sparkline(r) {
+  if (!r || r.length < 2 || !r.some(v => v)) return '<svg class="spark leer" viewBox="0 0 120 34" preserveAspectRatio="none" aria-hidden="true"><line x1="0" x2="120" y1="30" y2="30"/></svg>';
+  const W = 120, H = 34, P = 4, max = Math.max(...r), min = Math.min(0, ...r), id = 'sp' + (++SPARK_ID);
+  const pt = r.map((v, i) => [i / (r.length - 1) * W, P + (H - 2 * P) * (1 - (v - min) / ((max - min) || 1))]);
+  const linie = pt.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' '), l = pt[pt.length - 1];
+  return `<div class="spark-box"><svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="${id}f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="sp-f1"/><stop offset="1" class="sp-f2"/></linearGradient><linearGradient id="${id}l" x1="0" y1="0" x2="1" y2="0"><stop offset="0" class="sp-l1"/><stop offset=".55" class="sp-l2"/><stop offset="1" class="sp-l3"/></linearGradient></defs><path d="${linie} L${W} ${H} L0 ${H} Z" fill="url(#${id}f)"/><path d="${linie}" class="sp-linie" stroke="url(#${id}l)" vector-effect="non-scaling-stroke"/></svg><i class="sp-punkt" style="left:${(l[0] / W * 100).toFixed(1)}%;top:${(l[1] / H * 100).toFixed(1)}%"></i></div>`;
 }
 function niceStep(x) { if (x <= 0) return 250; const p = 10 ** Math.floor(Math.log10(x)), f = x / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; }
 function barChart(a, b) {
   const W = 720, H = 240, L = 62, B = 24, T = 10, max = Math.max(...a, ...b, 0), step = niceStep(max / 4), top = Math.max(step * 4, step * Math.ceil(max / step));
   const sy = v => T + (H - T - B) * (1 - Math.max(0, v) / top), cw = (W - L) / 12, bw = cw * 0.32;
   let g = ''; for (let v = 0; v <= top + 0.001; v += step) g += `<line x1="${L}" x2="${W}" y1="${sy(v)}" y2="${sy(v)}" class="gl"/><text x="${L - 6}" y="${sy(v) + 4}" text-anchor="end" class="ax">${v >= 1000 ? fmt(v / 1000, 1).replace(/,0$/, '') + ' Tsd.' : fmt(v, 0)}</text>`;
-  const bars = MON.map((m, i) => { const x = L + i * cw + cw / 2; return `<rect x="${x - bw - 1}" y="${sy(a[i])}" width="${bw}" height="${sy(0) - sy(a[i])}" class="ba"><title>${m}: Umsatz netto ${eur(a[i])}</title></rect><rect x="${x + 1}" y="${sy(b[i])}" width="${bw}" height="${sy(0) - sy(b[i])}" class="bb"><title>${m}: Zahlungseingang ${eur(b[i])}</title></rect><text x="${x}" y="${H - 6}" text-anchor="middle" class="ax">${m}</text>`; }).join('');
-  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Umsatz und Zahlungseingang je Monat">${g}${bars}</svg>`;
+  const bars = MON.map((m, i) => { const x = L + i * cw + cw / 2; return `<rect x="${x - bw - 1}" y="${sy(a[i])}" width="${bw}" height="${sy(0) - sy(a[i])}" rx="2" class="ba"><title>${m}: Umsatz netto ${eur(a[i])}</title></rect><rect x="${x + 1}" y="${sy(b[i])}" width="${bw}" height="${sy(0) - sy(b[i])}" rx="2" class="bb"><title>${m}: Zahlungseingang ${eur(b[i])}</title></rect><text x="${x}" y="${H - 6}" text-anchor="middle" class="ax">${m}</text>`; }).join('');
+  const defs = '<defs><linearGradient id="kq-ga" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="ga1"/><stop offset=".45" class="ga2"/><stop offset="1" class="ga3"/></linearGradient><linearGradient id="kq-gb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="gb1"/><stop offset="1" class="gb2"/></linearGradient></defs>';
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Umsatz und Zahlungseingang je Monat">${defs}${g}${bars}</svg>`;
 }

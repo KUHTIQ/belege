@@ -60,6 +60,7 @@ document.addEventListener('click', async e => {
   if (tr) { if (tr.dataset.open) location.hash = '#/beleg/' + tr.dataset.open; else if (tr.dataset.kunde) kundeForm(kundeById(tr.dataset.kunde)); else artikelForm(DB.data.artikel.find(a => a.id === tr.dataset.artikel)); return; }
   const btn = e.target.closest('[data-act]'); if (!btn || btn.tagName === 'INPUT') return;
   const act = btn.dataset.act;
+  if (act === 'theme') { e.preventDefault(); themeSetzen(btn.dataset.t); return route(); }
   try {
     switch (act) {
       case 'folder': return folderConnect(false);

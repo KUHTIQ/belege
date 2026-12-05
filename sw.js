@@ -1,5 +1,5 @@
 // Offline-Fähigkeit: App-Dateien werden zwischengespeichert. Version erhöhen, wenn sich Dateien ändern.
-const CACHE = 'kuhtiq-belege-v12';
+const CACHE = 'kuhtiq-belege-v13';
 const FILES = ['./', 'index.html', 'styles.css', 'js/kern.js', 'js/abgleich.js', 'js/eingang.js', 'js/kontoabgleich.js', 'js/zahlen.js', 'js/ausgang.js', 'js/ereignisse.js', 'js/start.js', 'server/server.gs', 'pdf.js', 'logo.jpg', 'logo-dunkel.png', 'icon-192.png', 'manifest.webmanifest', 'vendor/jspdf.umd.min.js', 'vendor/qrcode.min.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))); self.clients.claim(); });
