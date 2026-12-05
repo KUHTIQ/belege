@@ -36,31 +36,35 @@
 html[data-theme="dunkel"]{
   color-scheme:dark;
   --brg:#004225; --brg-2:#0b5a36; --brg-dark:#00301b;
-  --gold:#C5A572; --gold-soft:#2A2617;
-  --bg:#07110E; --card:#101F19; --line:#294238; --text:#F1F4F2; --muted:#A1B3A9;
-  --danger:#F08080; --ok:#56D6A0;
-  --heading:#F1F4F2; --heading-2:#E4C995; --accent-num:#E4C995;
-  --field:#0B1814; --field-ro:#13241D; --surface-2:#0C1A15; --hover:#1A2E25; --row-hover:#15281F;
-  --tabs-bg:#0B1814; --tabs-on:#1A2E25; --focus-line:#C5A572;
-  --gold-text:#E4C995; --gold-text-2:#C5A572; --on-gold:#1A1408; --on-brand:#F1F4F2; --intern-bg:#17170F;
-  --side-bg:#0A1813; --side-text:#C9D6CF; --side-muted:#A1B3A9; --side-hover:#13261F; --side-on:#004225;
-  --logo-bg:transparent; --mtop-bg:#0A1813; --mtop-line:#C5A572;
-  --pri-bg:#004225; --pri-line:#2B6B4C; --pri-hover:#0B5A36; --toast-bg:#004225;
-  --banner-bg:rgba(197,165,114,.10); --banner-line:rgba(197,165,114,.40); --lock-bg:rgba(86,214,160,.10); --lock-line:rgba(86,214,160,.35);
-  --err-soft:rgba(240,128,128,.12); --err-line:rgba(240,128,128,.45); --warn-soft:rgba(242,189,101,.12); --warn-line:rgba(242,189,101,.45);
-  --dot-warn:#F2BD65; --dot-ok:#56D6A0; --sync-ok:#56D6A0; --sync-err:#F08080;
-  --kpi-line:#2B6B4C; --chart-a:#2F7A55; --grid:#1E3229; --track:#1A2E25; --dash:#3A5A4D;
-  --overlay:rgba(0,0,0,.6); --shadow-0:rgba(0,0,0,.4); --shadow-1:rgba(0,0,0,.45); --shadow-2:rgba(0,0,0,.6); --shadow-3:rgba(0,0,0,.5); --shadow-4:rgba(0,0,0,.5);
-  --st-ok-bg:rgba(86,214,160,.14); --st-ok-fg:#56D6A0;
-  --st-open-bg:rgba(139,184,232,.14); --st-open-fg:#8BB8E8;
-  --st-check-bg:rgba(242,189,101,.14); --st-check-fg:#F2BD65;
-  --st-err-bg:rgba(240,128,128,.14); --st-err-fg:#F08080;
-  --st-arch-bg:rgba(148,163,155,.16); --st-arch-fg:#94A39B;
+  /* Kräftiges Metallic-Gold (Kai 05.12.: „richtig kräftig“) */
+  --gold:#F2C230; --gold-hi:#FFE08A; --gold-deep:#C9940F; --gold-soft:rgba(242,194,48,.12);
+  --gold-grad:linear-gradient(135deg,#FFE596 0%,#F5C843 30%,#D9A21A 58%,#FFD966 82%,#F2C230 100%);
+  --gold-line:linear-gradient(90deg,transparent,#F2C230 20%,#FFE08A 50%,#F2C230 80%,transparent);
+  --bg:#050C0A; --card:rgba(16,34,27,.72); --card-solid:#0F211A; --line:rgba(242,194,48,.16); --line-2:#22392F;
+  --text:#FFFFFF; --muted:#AFC2B7;
+  --danger:#FF8A8A; --ok:#4BE3A6;
+  --heading:#FFFFFF; --heading-2:#F2C230; --accent-num:#F5C843;
+  --field:rgba(6,16,13,.75); --field-ro:#0F211A; --surface-2:rgba(255,255,255,.025); --hover:rgba(242,194,48,.08); --row-hover:rgba(242,194,48,.07);
+  --tabs-bg:rgba(6,16,13,.8); --tabs-on:#16302A; --focus-line:#F2C230;
+  --gold-text:#F5C843; --gold-text-2:#F2C230; --on-gold:#1A1203; --on-brand:#FFFFFF; --intern-bg:rgba(242,194,48,.06);
+  --side-bg:rgba(7,18,14,.82); --side-text:#E8EFEB; --side-muted:#AFC2B7; --side-hover:rgba(242,194,48,.08); --side-on:rgba(242,194,48,.12);
+  --logo-bg:transparent; --mtop-bg:rgba(5,12,10,.85); --mtop-line:#F2C230;
+  --pri-bg:linear-gradient(180deg,#0B6B41,#004225); --pri-line:#1F8A58; --pri-hover:#0B6B41; --toast-bg:#0F211A;
+  --banner-bg:rgba(242,194,48,.08); --banner-line:rgba(242,194,48,.45); --lock-bg:rgba(75,227,166,.09); --lock-line:rgba(75,227,166,.4);
+  --err-soft:rgba(255,138,138,.10); --err-line:rgba(255,138,138,.5); --warn-soft:rgba(255,196,92,.10); --warn-line:rgba(255,196,92,.5);
+  --dot-warn:#FFC45C; --dot-ok:#4BE3A6; --sync-ok:#4BE3A6; --sync-err:#FF8A8A;
+  --kpi-line:#F2C230; --chart-a:#1F9A63; --grid:#1B3029; --track:#14261F; --dash:rgba(242,194,48,.35);
+  --overlay:rgba(0,0,0,.68); --shadow-0:rgba(0,0,0,.45); --shadow-1:rgba(0,0,0,.55); --shadow-2:rgba(0,0,0,.7); --shadow-3:rgba(0,0,0,.6); --shadow-4:rgba(0,0,0,.6);
+  --st-ok-bg:rgba(75,227,166,.13); --st-ok-fg:#4BE3A6;
+  --st-open-bg:rgba(139,190,255,.13); --st-open-fg:#9CC6FF;
+  --st-check-bg:rgba(255,196,92,.14); --st-check-fg:#FFC45C;
+  --st-err-bg:rgba(255,138,138,.13); --st-err-fg:#FF8A8A;
+  --st-arch-bg:rgba(160,176,168,.14); --st-arch-fg:#A9B8B0;
   --st-ok-ic:"✓ "; --st-open-ic:"○ "; --st-check-ic:"! "; --st-err-ic:"✕ "; --st-late-ic:"! "; --st-draft-ic:"✎ ";
 }
 html[data-theme="dunkel"] .brand img,html[data-theme="dunkel"] .mtop img{content:url(logo-dunkel.png)}
 html[data-theme="dunkel"] .brand{padding:6px 4px}
-:where(html[data-theme="dunkel"]) a{color:#E4C995}
+:where(html[data-theme="dunkel"]) a{color:#F5C843}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
 body{font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
@@ -249,3 +253,77 @@ table.list{width:100%;border-collapse:collapse;background:var(--card);border:1px
 .hzwas label input{width:auto;margin-top:3px}
 .hzwas label:has(input:checked){border-color:var(--focus-line);background:var(--lock-bg)}
 .hzwas small{display:block;color:var(--muted)}
+
+/* ===== Dunkles Theme: futuristischer Look (nur Darstellung, keine Logik) ===== */
+html[data-theme="dunkel"] body{
+  background:
+    radial-gradient(900px 520px at 85% -8%,rgba(242,194,48,.10),transparent 60%),
+    radial-gradient(800px 600px at -10% 105%,rgba(0,110,60,.22),transparent 60%),
+    linear-gradient(rgba(242,194,48,.035) 1px,transparent 1px) 0 0/44px 44px,
+    linear-gradient(90deg,rgba(242,194,48,.035) 1px,transparent 1px) 0 0/44px 44px,
+    var(--bg);
+  background-attachment:fixed;letter-spacing:.005em}
+html[data-theme="dunkel"] h1{font-weight:700;letter-spacing:.01em;position:relative;padding-bottom:10px}
+html[data-theme="dunkel"] h1::after{content:"";position:absolute;left:0;bottom:0;width:64px;height:3px;border-radius:3px;background:var(--gold-grad);box-shadow:0 0 12px rgba(242,194,48,.45)}
+html[data-theme="dunkel"] h2{letter-spacing:.06em;text-transform:uppercase;font-size:13.5px;font-weight:700}
+/* Glas-Karten mit Gold-Kante */
+html[data-theme="dunkel"] .card,html[data-theme="dunkel"] .kpi,html[data-theme="dunkel"] table.list,html[data-theme="dunkel"] .empty,html[data-theme="dunkel"] .modal .box{
+  background:linear-gradient(160deg,rgba(255,255,255,.045),rgba(255,255,255,0) 40%),var(--card);
+  border-color:var(--line);box-shadow:0 10px 30px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.05);
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+html[data-theme="dunkel"] .modal .box{background:linear-gradient(160deg,rgba(255,255,255,.05),rgba(255,255,255,0) 40%),var(--card-solid);border:1px solid rgba(242,194,48,.3)}
+/* Kennzahlen: Gold-Linie oben mit Schimmer, Zahlen in Gold */
+html[data-theme="dunkel"] .kpi{border-top:1px solid var(--line);position:relative;overflow:hidden}
+html[data-theme="dunkel"] .kpi::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:var(--gold-line);box-shadow:0 0 14px rgba(242,194,48,.6)}
+html[data-theme="dunkel"] .kpi span{text-transform:uppercase;letter-spacing:.07em;font-size:11px}
+html[data-theme="dunkel"] .kpi b{font-size:23px;font-weight:750;background:var(--gold-grad);-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none}
+/* Knöpfe */
+html[data-theme="dunkel"] .btn{border-color:var(--line-2);background:rgba(255,255,255,.03)}
+html[data-theme="dunkel"] .btn:hover{border-color:var(--gold);box-shadow:0 0 0 1px rgba(242,194,48,.25)}
+html[data-theme="dunkel"] .btn.pri{background:var(--pri-bg);border-color:var(--pri-line);box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
+html[data-theme="dunkel"] .btn.pri:hover{background:var(--pri-hover)}
+html[data-theme="dunkel"] .btn.gold,html[data-theme="dunkel"] .side .btn,html[data-theme="dunkel"] .badge{background:var(--gold-grad);border-color:#FFD966;color:var(--on-gold);font-weight:700;box-shadow:0 2px 14px rgba(242,194,48,.35),inset 0 1px 0 rgba(255,255,255,.5)}
+html[data-theme="dunkel"] .btn.gold:hover{filter:brightness(1.08)}
+/* Eingaben */
+html[data-theme="dunkel"] input,html[data-theme="dunkel"] select,html[data-theme="dunkel"] textarea{border-color:var(--line-2)}
+html[data-theme="dunkel"] input:focus,html[data-theme="dunkel"] select:focus,html[data-theme="dunkel"] textarea:focus{box-shadow:0 0 0 3px rgba(242,194,48,.18)}
+/* Tabellen */
+html[data-theme="dunkel"] .list th{text-transform:uppercase;letter-spacing:.06em;font-size:11px;color:#F2C230;background:rgba(242,194,48,.05)}
+html[data-theme="dunkel"] .list td{border-bottom-color:rgba(255,255,255,.06)}
+html[data-theme="dunkel"] .list tbody tr:hover{box-shadow:inset 3px 0 0 var(--gold)}
+html[data-theme="dunkel"] .chip{border:1px solid currentColor;font-weight:600;padding:2px 10px}
+/* Reiter */
+html[data-theme="dunkel"] .tabs{border:1px solid var(--line-2)}
+html[data-theme="dunkel"] .tabs a.on{background:var(--gold-soft);color:#F5C843;box-shadow:inset 0 -2px 0 var(--gold)}
+/* Seitenleiste (Desktop) */
+html[data-theme="dunkel"] .side{border-right:1px solid rgba(242,194,48,.18);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);box-shadow:8px 0 30px rgba(0,0,0,.35)}
+html[data-theme="dunkel"] .side a .ic{color:#F5C843}
+html[data-theme="dunkel"] .side a.on{background:linear-gradient(90deg,rgba(242,194,48,.18),rgba(242,194,48,.02));color:#fff;font-weight:600;box-shadow:inset 3px 0 0 var(--gold)}
+html[data-theme="dunkel"] .side a.on .ic{text-shadow:0 0 10px rgba(242,194,48,.7)}
+html[data-theme="dunkel"] .intern{border-color:rgba(242,194,48,.5)}
+html[data-theme="dunkel"] .toast{border:1px solid rgba(242,194,48,.45);box-shadow:0 8px 30px rgba(0,0,0,.6),0 0 18px rgba(242,194,48,.15)}
+html[data-theme="dunkel"] .chart .bb,html[data-theme="dunkel"] .lg.b{fill:#F2C230;background:#F2C230}
+html[data-theme="dunkel"] .hbar i{background:linear-gradient(90deg,#0B6B41,#1F9A63)}
+html[data-theme="dunkel"] ::selection{background:rgba(242,194,48,.35)}
+@media (max-width:720px){
+  html[data-theme="dunkel"] .mtop{border-bottom:0;-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+  html[data-theme="dunkel"] .mtop::after{content:"";position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--gold-line);box-shadow:0 0 12px rgba(242,194,48,.5)}
+  html[data-theme="dunkel"] h1{font-size:22px}
+  /* Untere Leiste: schwebendes Glas mit Gold-Kante */
+  html[data-theme="dunkel"] .side{background:rgba(7,18,14,.9);border-right:0;border-top:1px solid rgba(242,194,48,.35);box-shadow:0 -10px 30px rgba(0,0,0,.55)}
+  html[data-theme="dunkel"] .side a{color:#C9D6CF;font-weight:500}
+  html[data-theme="dunkel"] .side a.on{background:none;color:#F5C843;box-shadow:none}
+  html[data-theme="dunkel"] .side a.on::before{content:"";position:absolute;top:0;left:22%;right:22%;height:3px;border-radius:0 0 3px 3px;background:var(--gold-grad);box-shadow:0 0 12px rgba(242,194,48,.8)}
+  html[data-theme="dunkel"] .side a{position:relative}
+  /* „Mehr“: hochfahrendes Glas-Menü statt grauer Kacheln */
+  html[data-theme="dunkel"] .side.more-open{border-radius:24px 24px 0 0;padding-top:30px;background:linear-gradient(180deg,rgba(20,42,34,.97),rgba(7,18,14,.98));border-top:1px solid rgba(242,194,48,.55);box-shadow:0 0 0 100vmax rgba(0,0,0,.6),0 -20px 50px rgba(0,0,0,.6);animation:kmehr .22s ease-out;justify-content:flex-start}
+  html[data-theme="dunkel"] .side.more-open::before{content:"";position:absolute;top:10px;left:50%;width:44px;height:4px;margin-left:-22px;border-radius:4px;background:var(--gold-grad);opacity:.9}
+  html[data-theme="dunkel"] .side.more-open .more-item{flex:0 0 25%;height:86px;background:none;border:0;color:#fff;font-size:11.5px;gap:6px;padding:4px}
+  html[data-theme="dunkel"] .side.more-open .more-item .ic{width:46px;height:46px;border-radius:15px;display:flex;align-items:center;justify-content:center;font-size:20px;color:#F5C843;background:linear-gradient(150deg,rgba(242,194,48,.16),rgba(242,194,48,.03));border:1px solid rgba(242,194,48,.45);box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 4px 14px rgba(0,0,0,.4)}
+  html[data-theme="dunkel"] .side.more-open .more-item.on .ic{background:var(--gold-grad);color:var(--on-gold);box-shadow:0 0 18px rgba(242,194,48,.55)}
+  html[data-theme="dunkel"] .side.more-open .more-item.on::before{display:none}
+  html[data-theme="dunkel"] .side.more-open .more-btn{color:#F5C843}
+  html[data-theme="dunkel"] .list tr{background:linear-gradient(160deg,rgba(255,255,255,.045),rgba(255,255,255,0) 45%),var(--card);border-color:var(--line);box-shadow:0 6px 18px rgba(0,0,0,.3)}
+}
+@keyframes kmehr{from{transform:translateY(30px);opacity:.4}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){html[data-theme="dunkel"] .side.more-open{animation:none}}
