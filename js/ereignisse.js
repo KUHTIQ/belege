@@ -73,7 +73,10 @@ document.addEventListener('click', async e => {
       case 'z-ausw': { ZAUSW = ZAUSW || new Set(); btn.checked ? ZAUSW.add(btn.dataset.id) : ZAUSW.delete(btn.dataset.id); return; }
       case 'z-sepa': return zSepa();
       case 'z-csv': return zCsv();
-      case 'ein-analyse': { btn.disabled = true; btn.textContent = 'Lese …'; try { const j = await srv('eingangAnalyse', { id: btn.dataset.id }); EIN.liste = j.liste; closeModal(); einOeffnen(btn.dataset.id); toast('Rechnung neu ausgelesen.'); } catch (err) { toast('Auslesen fehlgeschlagen: ' + err.message, true); btn.disabled = false; btn.textContent = 'PDF neu auslesen'; } return; }
+      case 'ein-analyse': { btn.disabled = true; btn.textContent = 'Lese …'; try { const f0 = $('#einf'), alt = f0 ? Object.fromEntries(new FormData(f0)) : {}; const j = await srv('eingangAnalyse', { id: btn.dataset.id }); EIN.liste = j.liste; closeModal(); einOeffnen(btn.dataset.id);
+        // Eingaben (Art, Belegtyp, Lieferant …) behalten – nur die Zahlungsangaben kommen neu aus der Rechnung.
+        const f1 = $('#einf'); if (f1) { ['art', 'typ', 'lieferant', 'rnr', 'datum', 'betrag', 'waehrung', 'notiz', 'label', 'posten'].forEach(k => { if (alt[k] !== undefined && f1.elements[k]) f1.elements[k].value = alt[k]; }); f1.elements.art.dispatchEvent(new Event('change')); f1.elements.typ.dispatchEvent(new Event('change')); }
+        toast('Rechnung neu ausgelesen.'); } catch (err) { toast('Auslesen fehlgeschlagen: ' + err.message, true); btn.disabled = false; btn.textContent = 'PDF neu auslesen'; } return; }
       case 'ein-filter': { e.preventDefault(); EIN.filter = btn.dataset.f; return route(); }
       case 'ein-ausw': return;
       case 'ein-alle': { const ids = (EIN.liste || []).filter(x => x.status === 'geprueft' && istBeleg(x)).map(x => x.id); EINAUSW = EINAUSW.size >= ids.length ? new Set() : new Set(ids); return route(); }

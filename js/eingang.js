@@ -67,7 +67,10 @@ async function einOeffnen(id) {
   const vor = !e.typ && vorOk(einMail(e)) && (EIN.liste || []).filter(x => x !== e && x.status === 'geprueft' && einMail(x) === einMail(e)).sort((a, b) => String(b.geaendert).localeCompare(String(a.geaendert)))[0];
   const typV = e.typ || (vor && vor.typ) || e.typVorschlag || '', liefV = e.lieferant;
   const typen = [...einTypen(), ...(e.typ && !einTypen().includes(e.typ) ? [e.typ] : [])], opt = typen.map(t => `<option ${t === typV ? 'selected' : ''}>${esc(t)}</option>`).join('');
-  const ez = e.zahlung || { status: 'offen', faellig: '' };
+  const ez = e.zahlung || { status: 'offen', faellig: e.datum ? tagPlusApp(e.datum, 14) : '' };
+  // Fehlender Posten (Bank/Amex): beim Prüfen zuordnen oder wieder lösen. Liste nur, wenn geladen.
+  if (!HZ.fehlend && !HZ.laden) hzFehlendLaden();
+  const postenL = HZ.fehlend ? [...(HZ.fehlend || []).filter(p => p.id === e.posten), ...hzOffen().filter(p => p.id !== e.posten).map(p => ({ ...p, _s: hzPunkte(e, p) })).sort((a, b) => b._s - a._s)] : null;
   modal(`<div class="bar" style="margin-bottom:8px"><h2 style="margin:0">${esc(e.lieferant)} · ${dde(e.datum)}</h2><span class="grow"></span><button class="btn" data-m="close">Schließen</button></div>
   <div class="einbox"><div class="einprev" id="einprev"><div class="empty">PDF wird geladen …</div></div>
   <form class="grid" id="einf" style="align-content:start">
@@ -85,8 +88,10 @@ async function einOeffnen(id) {
       <div class="grid g2"><div><label>Skonto %</label><input name="zskonto" inputmode="decimal" value="${ez.skontoProz ? fmt(ez.skontoProz) : ''}" placeholder="z. B. 2"></div><div><label>Skonto bis</label><input type="date" name="zskontobis" value="${esc(ez.skontoBis || '')}"></div></div>
       <div class="grid g2"><div><label>IBAN Empfänger</label><input name="ziban" value="${esc(ibanFmt(ez.iban || ''))}" placeholder="nur bei Überweisung"></div><div><label>Verwendungszweck</label><input name="zzweck" value="${esc(ez.zweck || (einRnr(e) ? 'Rechnung ' + einRnr(e) : ''))}"></div></div>
       <div class="grid g2"><div><label>Bezahlt über</label><select name="zkonto">${zahlKonten().map(k => `<option ${k === (ez.konto || zahlKontoStd(ez)) ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select></div><div style="align-self:end">${e.status !== 'aussortiert' ? '<button type="button" class="btn sm" data-act="ein-analyse" data-id="' + esc(e.id) + '">PDF neu auslesen</button>' : ''}</div></div>
-      ${ez.quelle === 'automatisch' && e.status === 'neu' ? '<div class="small muted">Zahlungsangaben automatisch aus der Rechnung gelesen – bitte kurz prüfen.</div>' : ''}
+      ${ez.quelle === 'automatisch' && e.status === 'neu' ? '<div class="small muted">Zahlungsangaben automatisch aus der Rechnung gelesen – bitte kurz prüfen.</div>' : ''}${!e.zahlung ? '<div class="small muted">Noch nicht aus der Rechnung gelesen (Fälligkeit vorerst +14 Tage). „PDF neu auslesen“ füllt Fälligkeit, IBAN und Skonto.</div>' : ''}
     </fieldset>
+    <div id="einmahnhilfe" class="banner warn" hidden><span>Mahnungen erscheinen nicht unter „Zu zahlen“ – dort steht die eigentliche Rechnung. Ist die Rechnung nicht im Eingang und noch zu zahlen, hier „Rechnung / Beleg“ wählen.</span></div>
+    ${postenL && postenL.length ? `<div id="einpostenbox"><label>Gehört zu fehlendem Posten (Bank/Amex, optional)</label><select name="posten"><option value="">– keiner –</option>${postenL.map(p => `<option value="${esc(p.id)}" ${p.id === e.posten ? 'selected' : ''}>${dde(p.datum)} · ${esc(p.text)} · ${eur(num(p.betrag))}${p.id === e.posten ? ' (zugeordnet)' : p._s >= 100 ? ' ✓ Betrag passt' : ''}</option>`).join('')}</select><div class="small muted" style="margin-top:3px">Mit Posten gilt die Rechnung als bezahlt (Datum der Buchung).</div></div>` : ''}
     <div><label>Notiz (optional)</label><input name="notiz" value="${esc(e.notiz || '')}"></div>
     <div><label>Zusätzliches Gmail-Label (optional, z. B. „Heidinger“)</label><input name="label" list="einlabels" value="${esc(e.label || einLabelFuer(e))}" placeholder="wird beim Ablegen an die Mail gehängt"><datalist id="einlabels">${[...new Set(Object.values((S().eingang || {}).labels || {}))].map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
     ${e.thread ? `<a class="small" href="https://mail.google.com/mail/u/?authuser=${encodeURIComponent(S().mail.absender || '')}#all/${esc(e.thread)}" target="_blank" rel="noopener">Mail in Gmail öffnen ↗</a>` : ''}
@@ -97,11 +102,15 @@ async function einOeffnen(id) {
       const fd = Object.fromEntries(new FormData($('#einf')));
       const beleg = ['rechnung', 'gutschrift'].includes(fd.art);
       if (act === 'eigen' && !(await einEigenMoeglich())) return false;
+      if (act === 'neu' && e.status === 'hochgeladen' && !confirm('Dieser Beleg ist schon bei DATEV hochgeladen. Trotzdem zurück zu „Zu prüfen“?\n\nWenn er dort falsch ist, bitte in DATEV Unternehmen online löschen und nach dem neuen Ablegen wieder hochladen.')) return false;
       if (act === 'geprueft' && beleg && !fd.typ) return toast('Bitte einen Belegtyp wählen.', true);
       const lab = String(fd.label || '').trim();
       if (lab !== einLabelFuer({ lieferant: fd.lieferant || e.lieferant })) { S().eingang = { ...(S().eingang || {}), labels: { ...((S().eingang || {}).labels || {}), [norm(fd.lieferant || e.lieferant)]: lab } }; save(); }
       const betrag = String(fd.betrag).trim() === '' ? null : num(fd.betrag);
-      const daten = { id: e.id, status: act === 'geprueft' && e.status === 'hochgeladen' && beleg ? 'hochgeladen' : act, typ: fd.typ, lieferant: fd.lieferant.trim() || e.lieferant, datum: fd.datum || e.datum, betrag, waehrung: fd.waehrung, notiz: fd.notiz, rnr: fd.rnr.trim(), art: fd.art, label: lab, zahlung: fd.art === 'rechnung' && act !== 'eigen' ? zahlAusForm(fd, e) : undefined };
+      const posten = act === 'geprueft' && beleg && fd.posten ? (HZ.fehlend || []).find(p => p.id === fd.posten) : null;
+      const zahlung = fd.art === 'rechnung' && act !== 'eigen' ? zahlAusForm(fd, e) : undefined;
+      if (zahlung && posten && posten.id !== e.posten) { zahlung.status = 'bezahlt'; zahlung.bezahltAm = posten.datum; zahlung.bezahltBetrag = Math.abs(num(posten.betrag)); zahlung.konto = /amex/i.test(posten.konto) ? 'Amex' : zahlKonten()[0]; }
+      const daten = { id: e.id, status: act === 'geprueft' && e.status === 'hochgeladen' && beleg ? 'hochgeladen' : act, typ: beleg ? fd.typ : e.typ, lieferant: fd.lieferant.trim() || e.lieferant, datum: fd.datum || e.datum, betrag, waehrung: fd.waehrung, notiz: fd.notiz, rnr: fd.rnr.trim(), art: fd.art, label: lab, zahlung, posten: 'posten' in fd ? (posten ? posten.id : '') : undefined };
       // Sofort in der App übernehmen, Server (Drive-Ablage, Gmail-Label) arbeitet im Hintergrund – der Google-Server braucht dafür oft 5–15 Sekunden.
       einSpeichernHintergrund(e, daten, act === 'geprueft' && e.status !== 'hochgeladen' && FS.ok ? EIN.blob : null, beleg);
       einBadge(); route();
@@ -110,7 +119,7 @@ async function einOeffnen(id) {
       return true;
     }, true);
   const artSel = $('#einf [name=art]'), typBox = $('#eintypbox');
-  const artUmschalten = () => { typBox.hidden = !['rechnung', 'gutschrift'].includes(artSel.value); $('#einzahlbox').hidden = artSel.value !== 'rechnung'; };
+  const artUmschalten = () => { typBox.hidden = !['rechnung', 'gutschrift'].includes(artSel.value); $('#einzahlbox').hidden = artSel.value !== 'rechnung'; $('#einmahnhilfe').hidden = artSel.value !== 'mahnung'; const pb = $('#einpostenbox'); if (pb) pb.hidden = typBox.hidden; };
   artSel.addEventListener('change', artUmschalten); artUmschalten();
   const typSel = $('#einf [name=typ]'), typHilfe = () => { const h = $('#einTypHilfe'); if (h) h.textContent = EIN_TYPEN_HILFE[typSel.value] || ''; };
   typSel.addEventListener('change', typHilfe); typHilfe();
@@ -136,6 +145,8 @@ function einSpeichernHintergrund(e, daten, blob, beleg) {
   ['lieferant', 'datum', 'betrag', 'waehrung', 'typ', 'notiz', 'rnr', 'art', 'label'].forEach(k => { if (daten[k] !== undefined) e[k] = daten[k]; });
   if (daten.zahlung) e.zahlung = { ...(e.zahlung || {}), ...daten.zahlung };
   e.status = daten.status; e._speichert = true; EIN_OFFEN++;
+  if (e.status !== 'hochgeladen') e.hochgeladenAm = '';
+  if (['neu', 'aussortiert', 'eigen'].includes(e.status) || !['rechnung', 'gutschrift'].includes(einArt(e))) e.posten = ''; else if (daten.posten !== undefined) e.posten = daten.posten;
   EIN_WARTE = EIN_WARTE.then(async () => {
     try {
       const j = await srv('eingangSetzen', daten);

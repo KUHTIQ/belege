@@ -10,6 +10,7 @@ function zahlAusForm(fd, e) {
   const z = { ...(e.zahlung || {}) };
   z.status = fd.zstatus; z.faellig = fd.zfaellig; z.skontoProz = num(fd.zskonto) || 0; z.skontoBis = fd.zskontobis || ''; z.iban = String(fd.ziban || '').replace(/\s/g, '').toUpperCase(); z.zweck = fd.zzweck.trim(); z.empfaenger = fd.lieferant.trim() || e.lieferant; z.konto = fd.zkonto; z.quelle = 'geprueft';
   if (z.status === 'bezahlt' && !z.bezahltAm) { z.bezahltAm = today(); z.bezahltBetrag = num(fd.betrag); }
+  if (z.status !== 'bezahlt') { z.bezahltAm = ''; z.bezahltBetrag = null; }
   return z;
 }
 const tagPlusApp = (d, n) => { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };

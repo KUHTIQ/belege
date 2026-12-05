@@ -25,7 +25,7 @@ function doPost(e) {
   const lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
     try { triggerPruefen(); } catch (x) { }
-    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 11 });
+    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 12 });
     if (r.cmd === 'fehlerprotokoll') { const f = datei([FEHLERDATEI]); return aus({ ok: true, text: f ? f.getBlob().getDataAsString('UTF-8') : '' }); }
     if (r.cmd === 'get') { const f = datei(r.pfad); return aus({ ok: true, data: f ? f.getBlob().getDataAsString('UTF-8') : null, ver: ver(r.pfad) }); }
     if (r.cmd === 'put') {
@@ -40,7 +40,7 @@ function doPost(e) {
     if (r.cmd === 'fehlend') return aus({ ok: true, liste: fehlendAendern(r) });
     if (r.cmd === 'eingangSammeln') { if (r.ab) PropertiesService.getScriptProperties().setProperty('ab', r.ab); const n = sammelnIntern(false) + nachtraegeOrdner(); return aus({ ok: true, neu: n, liste: vorschlaege(register()), ab: abDatum(), ignorieren: ignorierListe() }); }
     if (r.cmd === 'eingangDatei') { const e2 = register().find(x => x.id === r.id); if (!e2) throw new Error('Beleg nicht gefunden'); const b = DriveApp.getFileById(e2.datei).getBlob(); return aus({ ok: true, typ: b.getContentType(), b64: Utilities.base64Encode(b.getBytes()) }); }
-    if (r.cmd === 'eingangSetzen') return aus({ ok: true, eintrag: setzen(r), liste: vorschlaege(register()), fehlend: r.posten ? fehlendListe() : undefined });
+    if (r.cmd === 'eingangSetzen') { const e2 = setzen(r); return aus({ ok: true, eintrag: e2, liste: vorschlaege(register()), fehlend: r.posten || r.postenGeaendert ? fehlendListe() : undefined }); }
     if (r.cmd === 'nachtrag') { const l = register(), b = Utilities.newBlob(Utilities.base64Decode(r.b64), r.typ || 'application/pdf', r.name || 'Beleg.pdf'); const x = nachtragAnlegen(b, l, r.bezahlt); registerSpeichern(l); return aus({ ok: true, doppelt: x.doppelt || null, eintrag: x.eintrag || null, liste: vorschlaege(l) }); }
     if (r.cmd === 'hochgeladen') return aus({ ok: true, anzahl: hochgeladen(r.ids || [], r.datum, r.zurueck), liste: vorschlaege(register()) });
     if (r.cmd === 'ignorieren') { if (r.liste) PropertiesService.getScriptProperties().setProperty('ignorieren', JSON.stringify(r.liste.map(x => String(x).toLowerCase().trim()).filter(Boolean))); return aus({ ok: true, ignorieren: ignorierListe() }); }
@@ -201,9 +201,14 @@ function setzen(r) {
   else if (status === 'eigen') f.moveTo(ordner([...EIN, ST.eigen], true));
   else if (status === 'neu') f.moveTo(ordner([...EIN, ST.neu], true));
   e2.status = status; e2.dateiname = f.getName(); e2.geaendert = new Date().toISOString();
-  if (r.posten) e2.posten = r.posten;
+  if (status !== 'hochgeladen') e2.hochgeladenAm = '';
+  // Fehlender Posten (ab v12): zurück zu „Zu prüfen“, Aussortieren, Selbst ablegen oder Art ohne Beleg lösen die Verbindung und öffnen den Posten wieder.
+  const keinBeleg = ['neu', 'aussortiert', 'eigen'].indexOf(status) >= 0 || BELEGARTEN.indexOf(e2.art || 'rechnung') < 0;
+  const neuP = keinBeleg ? '' : (r.posten !== undefined ? r.posten : e2.posten || ''), altP = e2.posten || '';
+  e2.posten = neuP;
   registerSpeichern(liste);
-  if (r.posten) fehlendAendern({ setzen: { id: r.posten, status: 'erledigt', belegId: e2.id, erledigtAm: heute() } });
+  if (altP && altP !== neuP) { fehlendAendern({ setzen: { id: altP, status: 'offen', belegId: '', erledigtAm: '' } }); r.postenGeaendert = true; }
+  if (neuP && neuP !== altP) { fehlendAendern({ setzen: { id: neuP, status: 'erledigt', belegId: e2.id, erledigtAm: heute() } }); r.postenGeaendert = true; }
   if (e2.msg) { try { mailAblegen(e2, liste); } catch (x) { } }
   return e2;
 }
@@ -267,7 +272,7 @@ function lbl(n) { return GmailApp.getUserLabelByName(n) || GmailApp.createLabel(
 function mailAblegen(e2, liste) {
   const th = GmailApp.getMessageById(e2.msg).getThread();
   const offen = liste.some(x => x.thread === th.getId() && x.status === 'neu');
-  if (offen) { th.addLabel(lbl('KUHTIQ Belege/Zu prüfen')); return; }
+  if (offen) { th.addLabel(lbl('KUHTIQ Belege/Zu prüfen')); const erl = GmailApp.getUserLabelByName('KUHTIQ Belege/Erledigt'); if (erl) th.removeLabel(erl); th.moveToInbox(); return; }
   th.removeLabel(lbl('KUHTIQ Belege/Zu prüfen'));
   const alt = GmailApp.getUserLabelByName('KUHTIQ Belege/erfasst'); if (alt) th.removeLabel(alt);
   th.addLabel(lbl('KUHTIQ Belege/Erledigt'));

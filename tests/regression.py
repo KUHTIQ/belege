@@ -6,7 +6,7 @@ Voraussetzung: pip install playwright && python3 -m playwright install chromium
 Prüft: App lädt ohne Fehler, Version passt, Beleg anlegen + abschließen,
 lückenlose Nummernfolge inkl. Storno, PDF-Erzeugung, Abgleich zweier Geräte
 über einen nachgebildeten Server (Nummern dürfen nicht doppelt vergeben werden),
-Service-Worker-Cache-Liste.
+Service-Worker-Cache-Liste, Korrektur-Wege im Eingang (tests/korrektur.py).
 """
 import http.server, json, os, re, socketserver, sys, threading, functools
 from playwright.sync_api import sync_playwright
@@ -176,6 +176,10 @@ def main():
         ok(pc.evaluate('typeof QRCode') == 'function', 'QR-Code aus vendor/qrcode.min.js erzeugt')
         browser.close()
     srv.shutdown()
+    print('10. Korrektur-Wege im Eingang (tests/korrektur.py, echter Server-Code)')
+    sys.path.insert(0, os.path.join(ROOT, 'tests'))
+    import korrektur
+    FEHLER.extend(korrektur.main(einzeln=False))
     print()
     if FEHLER:
         print(f'{len(FEHLER)} Fehler.')

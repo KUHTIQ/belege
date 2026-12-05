@@ -1,0 +1,287 @@
+"""Korrektur-Wege im Eingang (ab 1.25.7): jede Fehlbedienung muss sich über „Zurück zu „Zu prüfen““
+vollständig zurücksetzen und neu bewerten lassen – und auch direkt („Änderungen speichern“) korrigieren lassen.
+
+Läuft mit dem ECHTEN Server-Code (server/server.gs) im Browser, Google-Dienste nachgebildet (tests/gs_attrappe.js).
+Aufruf im Repo-Ordner:  python3 tests/korrektur.py   (wird auch von tests/regression.py aufgerufen)
+
+Geprüft je Ausgangszustand × Ziel: Status, Drive-Ordner, Dateiname, Gmail-Label/Archiv, „Zu zahlen“,
+Zahlungsstatus, Fehlende-Belege-Posten, DATEV-Datum, OneDrive-Pfad (einPfad), Kontoabgleich-Auswahl.
+"""
+import json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from regression import server_starten, FEHLER
+ZAHL = [0]
+
+
+def ok(bed, text):
+    ZAHL[0] += 1
+    if not bed:
+        print('  FEHLER ' + text)
+        FEHLER.append(text)
+from playwright.sync_api import sync_playwright
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+KEY = 'k' * 24
+TEXT = 'Rechnung RE-{n} Gesamtbetrag 119,00 EUR zahlbar bis 20.12.2026 IBAN DE89 3704 0044 0532 0130 00 2% Skonto bei Zahlung innerhalb 7 Tagen'
+
+START = ['rechnung-offen', 'rechnung-bezahlt', 'rechnung-lastschrift', 'rechnung-ueberwiesen', 'rechnung-posten', 'gutschrift',
+         'mahnung', 'info', 'verlauf', 'hochgeladen', 'aussortiert', 'eigen', 'mahnung-eingesammelt']
+ZIEL = ['rechnung-offen', 'rechnung-lastschrift', 'rechnung-bezahlt', 'rechnung-posten', 'gutschrift', 'mahnung', 'info', 'verlauf', 'aussortiert', 'eigen']
+
+
+class App:
+    def __init__(self, page):
+        self.p = page
+        self.n = 0
+
+    def js(self, code, arg=None):
+        return self.p.evaluate(code, arg)
+
+    def warten(self):
+        self.p.wait_for_function('EIN_OFFEN === 0', timeout=8000)
+        self.p.wait_for_timeout(30)
+
+    def neuer_beleg(self, art='rechnung'):
+        self.n += 1
+        n = self.n
+        e = {'id': f'm{n}-0', 'msg': f'm{n}', 'thread': f't{n}', 'datum': '2026-12-01', 'lieferant': f'Lieferant {n}', 'betrag': 119.0, 'art': art, 'rnr': f'RE-{n}'}
+        self.js('([e, t]) => GsAttrappe.beleg(e, t)', [e, TEXT.format(n=n)])
+        if art in ('rechnung', 'gutschrift'):  # so wie sammelnIntern: Rechnungen werden gleich ausgelesen
+            self.js("(id) => srv('eingangAnalyse', { id })", e['id'])
+        self.js('async () => { await einLaden(); }')
+        return e['id']
+
+    def posten(self, betrag=119.0):
+        j = self.js("(b) => srv('fehlend', { neu: [{ datum: '2026-12-03', konto: 'Amex', text: 'Testbuchung', betrag: b, typ: 'Betriebsausgaben' }] }).then(j => { HZ.fehlend = j.liste; return j.liste[j.liste.length - 1].id; })", betrag)
+        return j
+
+    def oeffnen(self, id):
+        self.js('(id) => { closeModal(); einOeffnen(id); }', id)
+        self.p.wait_for_selector('#einf')
+
+    def klick(self, m):
+        self.p.click(f'#modal [data-m="{m}"]')
+        self.warten()
+
+    def ablegen(self, id, ziel, posten_id=None):
+        """Im Prüf-Fenster einordnen (Ziel aus ZIEL)."""
+        self.oeffnen(id)
+        f = '#einf '
+        if ziel in ('aussortiert', 'eigen'):
+            self.klick(ziel)
+            return
+        art = ziel.split('-')[0]
+        self.p.select_option(f + '[name=art]', art)
+        if art in ('rechnung', 'gutschrift'):
+            self.p.select_option(f + '[name=typ]', 'Betriebsausgaben')
+        if art == 'rechnung':
+            zst = {'offen': 'offen', 'lastschrift': 'automatisch', 'bezahlt': 'bezahlt', 'posten': 'offen'}[ziel.split('-')[1]]
+            self.p.select_option(f + '[name=zstatus]', zst)
+        if ziel == 'rechnung-posten':
+            self.p.select_option(f + '[name=posten]', posten_id)
+        self.klick('geprueft')
+
+    def herstellen(self, start):
+        """Beleg im gewünschten Ausgangszustand erzeugen – über dieselben Wege wie Kai."""
+        info = {}
+        if start == 'mahnung-eingesammelt':  # Server hat „Mahnung“ geraten → nie ausgelesen, keine Zahlungsdaten
+            return self.neuer_beleg('mahnung'), info
+        id = self.neuer_beleg()
+        if start in ('rechnung-offen', 'rechnung-bezahlt', 'rechnung-lastschrift', 'gutschrift', 'mahnung', 'info', 'verlauf', 'aussortiert', 'eigen'):
+            self.ablegen(id, start)
+        elif start == 'rechnung-ueberwiesen':
+            self.ablegen(id, 'rechnung-offen')
+            self.js("(id) => srv('zahlungSetzen', { id, zahlung: { status: 'bezahlt', bezahltAm: '2026-12-04', bezahltBetrag: 119, konto: 'Kreissparkasse' }, eintrag: { aktion: 'bezahlt', am: '2026-12-04' } }).then(j => { EIN.liste = j.liste; })", id)
+        elif start == 'rechnung-posten':
+            info['posten'] = self.posten()
+            self.ablegen(id, 'rechnung-posten', info['posten'])
+        elif start == 'hochgeladen':
+            self.ablegen(id, 'rechnung-offen')
+            self.js("(id) => srv('hochgeladen', { ids: [id], datum: '2026-12-04' }).then(j => { EIN.liste = j.liste; })", id)
+        return id, info
+
+    def zustand(self, id):
+        return self.js('''(id) => { const e = EIN.liste.find(x => x.id === id), r = GsAttrappe.register().find(x => x.id === id);
+          return { app: e, srv: r, ordner: GsAttrappe.ordnerVon(id), labels: GsAttrappe.labels(r.thread), archiviert: GsAttrappe.archiviert(r.thread),
+            zuZahlen: zOffen().some(x => x.id === id), pfad: (einPfad(e) || []).join('/'), fehlend: HZ.fehlend,
+            kontoabgleich: e.status !== 'aussortiert' && e.status !== 'eigen' && istBeleg(e) }; }''', id)
+
+
+def pruefen_zurueck(a, id, start, info):
+    z = a.zustand(id)
+    t = f'[{start} → Zurück]'
+    ok(z['srv']['status'] == 'neu' and z['app']['status'] == 'neu', f'{t} Status „neu“ (App+Server)')
+    ok(z['ordner'] == '1 Zu prüfen', f'{t} Datei liegt in „1 Zu prüfen“ ({z["ordner"]})')
+    ok(z['labels'] == ['KUHTIQ Belege/Zu prüfen'] and not z['archiviert'], f'{t} Gmail: nur „Zu prüfen“, im Posteingang ({z["labels"]}, archiviert={z["archiviert"]})')
+    ok(not z['zuZahlen'], f'{t} nicht unter „Zu zahlen“')
+    ok(not z['srv'].get('hochgeladenAm') and not z['app'].get('hochgeladenAm'), f'{t} kein DATEV-Datum mehr')
+    ok(not z['srv'].get('posten') and not z['app'].get('posten'), f'{t} kein Posten mehr verknüpft')
+    ok(z['pfad'] == '', f'{t} kein OneDrive-Pfad (Kopie wird entfernt)')
+    if info.get('posten'):
+        p = next(x for x in z['fehlend'] if x['id'] == info['posten'])
+        ok(p['status'] == 'offen' and not p.get('belegId'), f'{t} Posten „Fehlende Belege“ wieder offen')
+
+
+def pruefen_ziel(a, id, start, ziel, info, weg):
+    z = a.zustand(id)
+    t = f'[{start} → {weg} → {ziel}]'
+    e, s = z['app'], z['srv']
+    art = ziel.split('-')[0]
+    ok(json.dumps({k: e.get(k) for k in ('status', 'art', 'typ', 'dateiname')}) == json.dumps({k: s.get(k) for k in ('status', 'art', 'typ', 'dateiname')}), f'{t} App und Server gleich')
+    if ziel in ('aussortiert', 'eigen'):
+        ok(s['status'] == ziel and z['ordner'] == {'aussortiert': '0 Aussortiert', 'eigen': '5 Selbst ablegen'}[ziel], f'{t} Status/Ordner ({s["status"]}, {z["ordner"]})')
+        ok(not z['zuZahlen'] and not z['kontoabgleich'], f'{t} nicht Zu zahlen / Kontoabgleich')
+        ok(not s.get('posten'), f'{t} kein Posten verknüpft')
+    else:
+        ok(s['art'] == art, f'{t} Art {s["art"]}')
+        if art in ('rechnung', 'gutschrift'):
+            zst = s['status']
+            ok(zst == ('hochgeladen' if weg == 'direkt' and start == 'hochgeladen' else 'geprueft'), f'{t} Status {zst}')
+            erw = ('3 Hochgeladen/2026/Q4/Betriebsausgaben' if zst == 'hochgeladen' else '2 Bereit für DATEV/Betriebsausgaben')
+            ok(z['ordner'] == erw, f'{t} Ordner {z["ordner"]}')
+            ok(s['dateiname'].startswith('Betriebsausgaben ') and s['typ'] == 'Betriebsausgaben', f'{t} Dateiname/Belegtyp {s["dateiname"]}')
+            ok(z['pfad'].endswith(s['dateiname']) and ('Bereit für DATEV' in z['pfad'] or zst == 'hochgeladen'), f'{t} OneDrive-Pfad {z["pfad"]}')
+            ok(z['kontoabgleich'], f'{t} im Kontoabgleich berücksichtigt')
+        else:
+            ok(s['status'] == 'geprueft' and z['ordner'].startswith('4 Info & Korrespondenz/'), f'{t} Info-Ordner {z["ordner"]}')
+            ok(not z['kontoabgleich'], f'{t} nicht im Kontoabgleich')
+        zahl = s.get('zahlung') or {}
+        if ziel == 'rechnung-offen':
+            ok(z['zuZahlen'] and zahl.get('status') == 'offen' and not zahl.get('bezahltAm'), f'{t} unter „Zu zahlen“, offen ({zahl.get("status")}, bezahltAm={zahl.get("bezahltAm")!r})')
+            ok(bool(zahl.get('faellig')), f'{t} Fälligkeit gesetzt ({zahl.get("faellig")})')
+        elif ziel == 'rechnung-lastschrift':
+            ok(not z['zuZahlen'] and zahl.get('status') == 'automatisch' and not zahl.get('bezahltAm'), f'{t} Lastschrift, nicht Zu zahlen')
+        elif ziel in ('rechnung-bezahlt', 'rechnung-posten'):
+            ok(not z['zuZahlen'] and zahl.get('status') == 'bezahlt' and zahl.get('bezahltAm'), f'{t} bezahlt mit Datum')
+        else:
+            ok(not z['zuZahlen'], f'{t} nicht unter „Zu zahlen“')
+        if ziel == 'rechnung-posten':
+            p = next(x for x in z['fehlend'] if x['id'] == info['ziel_posten'])
+            ok(s.get('posten') == p['id'] and p['status'] == 'erledigt' and p.get('belegId') == id, f'{t} Posten verknüpft + erledigt')
+        elif info.get('posten'):
+            p = next(x for x in z['fehlend'] if x['id'] == info['posten'])
+            behalten = weg == 'direkt' and art in ('rechnung', 'gutschrift')
+            ok((p['status'] == 'erledigt') == behalten, f'{t} alter Posten {"bleibt erledigt" if behalten else "wieder offen"} ({p["status"]})')
+    erledigt = ziel != 'neu'
+    if erledigt:
+        ok('KUHTIQ Belege/Erledigt' in z['labels'] and 'KUHTIQ Belege/Zu prüfen' not in z['labels'] and z['archiviert'], f'{t} Gmail „Erledigt“, archiviert ({z["labels"]})')
+
+
+def main(einzeln=True):
+    srv, base = server_starten()
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        ctx = browser.new_context(service_workers='block')
+        page = ctx.new_page()
+        fehler = []
+        page.on('pageerror', lambda e: fehler.append(str(e)))
+        page.on('dialog', lambda d: d.accept())
+        page.goto(base + 'index.html')
+        page.wait_for_function('typeof DB !== "undefined" && DB.data')
+        page.add_script_tag(path=os.path.join(ROOT, 'tests', 'gs_attrappe.js'))
+        page.evaluate('''async (k) => { const c = await (await fetch('server/server.gs')).text(); GsAttrappe.starten(c, k);
+          SRV = { url: 'https://script.google.com/macros/s/TEST/exec', key: k }; await kvSet('server', SRV); location.hash = '#/eingang'; await einLaden(); await hzFehlendLaden(); }''', KEY)
+        a = App(page)
+        print('K1. Server-Version')
+        ok(page.evaluate("srv('ping').then(j => j.version)") >= 12, 'Server meldet v12')
+
+        print('K2. Zurück zu „Zu prüfen“ und neu einordnen (alle Ausgangszustände × Ziele)')
+        for start in ([] if os.environ.get("NUR_K6") else START):
+            for ziel in ZIEL:
+                id, info = a.herstellen(start)
+                if start != 'mahnung-eingesammelt':
+                    a.oeffnen(id)
+                    a.klick('neu')
+                pruefen_zurueck(a, id, start, info)
+                if ziel == 'rechnung-posten':
+                    info['ziel_posten'] = a.posten()
+                a.ablegen(id, ziel, info.get('ziel_posten'))
+                pruefen_ziel(a, id, start, ziel, info, 'Zurück')
+
+        print('K3. Direkt korrigieren ohne „Zurück“ (Art wechseln + „Änderungen speichern“)')
+        for start in [s for s in ([] if os.environ.get("NUR_K6") else START) if s not in ('aussortiert', 'eigen', 'mahnung-eingesammelt')]:
+            for ziel in ['rechnung-offen', 'rechnung-bezahlt', 'gutschrift', 'mahnung', 'info', 'aussortiert', 'eigen']:
+                id, info = a.herstellen(start)
+                a.ablegen(id, ziel)
+                pruefen_ziel(a, id, start, ziel, info, 'direkt')
+
+        print('K4. „PDF neu auslesen“ behält die gewählte Art')
+        id = a.neuer_beleg('mahnung')
+        a.oeffnen(id)
+        ok(page.evaluate("$('#einzahlbox').hidden && !$('#einmahnhilfe').hidden"), 'Mahnung: Zahlungsteil aus, Hinweis zu „Zu zahlen“ sichtbar')
+        page.select_option('#einf [name=art]', 'rechnung')
+        ok(page.evaluate("!$('#einzahlbox').hidden && $('#einf [name=zstatus]').value === 'offen' && !!$('#einf [name=zfaellig]').value"), 'nach Wechsel auf Rechnung: Zahlung „offen“ wählbar, Fälligkeit vorbelegt')
+        page.select_option('#einf [name=typ]', 'Betriebsausgaben')
+        page.click('#einf [data-act="ein-analyse"]')
+        page.wait_for_function("document.querySelector('#einf [name=ziban]') && document.querySelector('#einf [name=ziban]').value.length > 10", timeout=8000)
+        ok(page.evaluate("$('#einf [name=art]').value === 'rechnung' && !$('#einzahlbox').hidden && $('#einf [name=typ]').value === 'Betriebsausgaben'"), 'nach „PDF neu auslesen“: Art Rechnung + Belegtyp bleiben, Zahlung sichtbar')
+        ok(page.evaluate("$('#einf [name=zfaellig]').value") == '2026-12-20', 'Fälligkeit aus der Rechnung gelesen')
+        a.klick('geprueft')
+        ok(page.evaluate("(id) => zOffen().some(x => x.id === id)", id), 'danach unter „Zu zahlen“')
+
+        print('K5. Zahlung bezahlt → offen setzt Bezahlt-Datum zurück')
+        id, _ = a.herstellen('rechnung-bezahlt')
+        a.oeffnen(id)
+        page.select_option('#einf [name=zstatus]', 'offen')
+        a.klick('geprueft')
+        z = a.zustand(id)['srv']['zahlung']
+        ok(z['status'] == 'offen' and not z.get('bezahltAm') and not z.get('bezahltBetrag'), f'bezahltAm/-Betrag gelöscht ({z.get("bezahltAm")!r})')
+
+        print('K6. Reiter „Belege“ („Was ist das?“): Nachzügler und „schon bei DATEV“ lassen sich zurücksetzen')
+        for was in ('nachzuegler', 'datev', 'offen'):
+            pid = a.posten() if was == 'nachzuegler' else None
+            a.n += 1
+            e = page.evaluate('''async ([n, t]) => { const r = await srv('nachtrag', { name: 'Beleg' + n + '.pdf', typ: 'application/pdf', b64: btoa('%PDF-1.4 nachtrag ' + n), bezahlt: false }); EIN.liste = r.liste; return r.eintrag; }''', [a.n, ''])
+            page.evaluate('''(e) => { window.__hz = hzFragen(e, new File(['%PDF-1.4'], 'Beleg.pdf', { type: 'application/pdf' }), '', '1 von 1'); }''', e)
+            page.wait_for_selector('#hzf')
+            page.check(f'#hzf [name=was][value={was}]')
+            if was == 'nachzuegler':
+                page.select_option('#hzf [name=posten]', pid)
+            page.select_option('#hzf [name=typ]', 'Betriebsausgaben')
+            page.click('#modal [data-m="ok"]')
+            page.wait_for_function('window.__hz && $("#modal").hidden', timeout=8000)
+            page.evaluate('window.__hz')
+            s = a.zustand(e['id'])['srv']
+            ok(s['status'] == ('hochgeladen' if was == 'datev' else 'geprueft'), f'[Belege/{was}] abgelegt ({s["status"]})')
+            a.oeffnen(e['id'])
+            a.klick('neu')
+            z = a.zustand(e['id'])
+            ok(z['srv']['status'] == 'neu' and z['ordner'] == '1 Zu prüfen' and not z['srv'].get('hochgeladenAm') and not z['srv'].get('posten'), f'[Belege/{was} → Zurück] vollständig zurückgesetzt ({z["ordner"]})')
+            if pid:
+                p = next(x for x in z['fehlend'] if x['id'] == pid)
+                ok(p['status'] == 'offen', f'[Belege/{was} → Zurück] Posten wieder offen')
+            a.ablegen(e['id'], 'rechnung-offen')
+            ok(a.zustand(e['id'])['zuZahlen'], f'[Belege/{was} → Zurück → Rechnung offen] unter „Zu zahlen“')
+
+        print('K7. Posten tauschen und lösen im Prüf-Fenster')
+        id, info = a.herstellen('rechnung-posten')
+        p2 = a.posten()
+        a.oeffnen(id)
+        page.select_option('#einf [name=posten]', p2)
+        a.klick('geprueft')
+        z = a.zustand(id)
+        f = {x['id']: x for x in z['fehlend']}
+        ok(z['srv']['posten'] == p2 and f[p2]['status'] == 'erledigt' and f[info['posten']]['status'] == 'offen', 'Posten getauscht: neuer erledigt, alter wieder offen')
+        a.oeffnen(id)
+        page.select_option('#einf [name=posten]', '')
+        a.klick('geprueft')
+        z = a.zustand(id)
+        ok(not z['srv'].get('posten') and next(x for x in z['fehlend'] if x['id'] == p2)['status'] == 'offen', 'Posten gelöst: wieder offen')
+        ok(not fehler, 'keine Skriptfehler ' + '; '.join(fehler[:3]))
+        print(f'  {ZAHL[0]} Prüfungen, {len(FEHLER)} Fehler')
+        browser.close()
+    srv.shutdown()
+    if not einzeln:
+        return list(FEHLER)
+    if einzeln:
+        print()
+        if FEHLER:
+            print(f'{len(FEHLER)} Fehler.')
+            for x in FEHLER[:40]:
+                print('  -', x)
+            sys.exit(1)
+        print('Alle Korrektur-Tests bestanden.')
+
+
+if __name__ == '__main__':
+    main()

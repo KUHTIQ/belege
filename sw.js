@@ -1,6 +1,6 @@
 // Offline-Fähigkeit und schneller Start: App-Dateien kommen sofort aus dem Zwischenspeicher.
 // Version erhöhen, wenn sich Dateien ändern – dann lädt der neue Service Worker alle Dateien frisch und die App lädt sich einmal neu.
-const CACHE = 'kuhtiq-belege-v19';
+const CACHE = 'kuhtiq-belege-v20';
 const FILES = ['./', 'index.html', 'styles.css', 'js/kern.js', 'js/abgleich.js', 'js/eingang.js', 'js/kontoabgleich.js', 'js/zahlen.js', 'js/ausgang.js', 'js/ereignisse.js', 'js/start.js', 'server/server.gs', 'pdf.js', 'logo.jpg', 'logo-dunkel.png', 'icon-192.png', 'manifest.webmanifest', 'vendor/jspdf.umd.min.js', 'vendor/qrcode.min.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))))); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))); self.clients.claim(); });
