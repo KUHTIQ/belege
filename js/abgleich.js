@@ -113,7 +113,7 @@ function qrZeigen() {
   const el = $('#qr'); if (!el || !srvOk()) return;
   const mal = () => { el.innerHTML = ''; try { new QRCode(el, { text: geraeteLink(), width: 200, height: 200, colorDark: '#000000', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.L }); } catch (e) { el.textContent = 'QR-Code konnte nicht erzeugt werden – bitte den Link nutzen.'; } };
   if (window.QRCode) return mal();
-  const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js'; sc.onload = mal; document.head.appendChild(sc);
+  const sc = document.createElement('script'); sc.src = 'vendor/qrcode.min.js'; sc.onload = mal; document.head.appendChild(sc);
 }
 function syncSettingsHtml() {
   if (srvOk()) return `<h2>Abgleich Handy ↔ PC</h2><div class="card">

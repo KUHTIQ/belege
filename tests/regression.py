@@ -165,6 +165,15 @@ def main():
         print('8. Falscher Schlüssel wird abgelehnt')
         msg = pc.evaluate('''async () => { const alt = SRV; SRV = { url: alt.url, key: 'falsch' }; try { await srv('ping'); return 'angenommen'; } catch (e) { return e.message; } finally { SRV = alt; } }''')
         ok('Schlüssel' in msg, f'Antwort: {msg}')
+
+        print('9. QR-Code lokal, keine fremden Script-Quellen')
+        fremd = [f + ': ' + m for f in [os.path.join('js', x) for x in os.listdir(os.path.join(ROOT, 'js'))] + ['index.html', 'pdf.js']
+                 for m in re.findall(r'https://(?:cdnjs|cdn\.jsdelivr|unpkg|code\.jquery)[^\'"\s]*', open(os.path.join(ROOT, f), encoding='utf-8').read())]
+        ok(not fremd, 'keine Scripte von fremden Servern ' + '; '.join(fremd))
+        ok('vendor/qrcode.min.js' in sw, 'QR-Bibliothek im Offline-Cache (sw.js)')
+        pc.evaluate('''() => { const d = document.createElement('div'); d.id = 'qr'; document.body.appendChild(d); qrZeigen(); }''')
+        pc.wait_for_function('document.querySelector("#qr canvas, #qr img")', timeout=5000)
+        ok(pc.evaluate('typeof QRCode') == 'function', 'QR-Code aus vendor/qrcode.min.js erzeugt')
         browser.close()
     srv.shutdown()
     print()
