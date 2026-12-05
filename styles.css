@@ -381,3 +381,13 @@ html[data-theme="dunkel"] .banner.warn{--bn-tint:linear-gradient(90deg,rgba(255,
 html[data-theme="dunkel"] .banner.warn::before{background:linear-gradient(90deg,rgba(255,196,92,0),#FFC45C 30%,#FFE2A8 50%,#FFC45C 70%,rgba(255,196,92,0));box-shadow:0 0 14px rgba(255,196,92,.6)}
 html[data-theme="dunkel"] .banner.lock{--bn-tint:linear-gradient(rgba(75,227,166,.08),rgba(75,227,166,.08));--banner-line:rgba(75,227,166,.4)}
 html[data-theme="dunkel"] .banner.lock::before{background:linear-gradient(90deg,rgba(75,227,166,0),#4BE3A6 30%,#B6F7DC 50%,#4BE3A6 70%,rgba(75,227,166,0));box-shadow:0 0 14px rgba(75,227,166,.55)}
+
+/* 1.25.2: Fenster auf dem Handy undurchsichtig – Inhalt läuft nicht mehr über den durchscheinenden Hintergrund */
+@media (max-width:720px){
+  .modal{background:var(--bg)}
+  .modal .box,.modal .box.wide{height:auto;min-height:100%;background:var(--card-solid,var(--card))}
+  .modal .box.wide > iframe{min-height:80vh}
+  .modal .actions{background:var(--card-solid,var(--card))}
+}
+html[data-theme="dunkel"] .modal .actions{background:var(--card-solid,var(--card))}
+html[data-theme="dunkel"] select option{background:var(--card-solid,var(--card));color:var(--text)}
