@@ -1,7 +1,7 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 /* KUHTIQ Belege – Kern: Hilfen, Datenmodell, Speicher, Rechnen, Kunden, Nummern, Belege, Router, Modal, Combo-Suche. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
-const APPVERSION = '1.25.0';
+const APPVERSION = '1.25.1';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -265,7 +265,7 @@ function route() {
   else if (view === 'konto') app.innerHTML = viewKonto();
   else if (view === 'suche') { app.innerHTML = viewSuche(); }
   else if (view === 'zahlen') app.innerHTML = viewZahlen();
-  if (FS.supported && !FS.ok) app.insertAdjacentHTML('afterbegin', `<div class="banner err"><b>Achtung:</b> Daten und PDFs werden gerade <b>nicht</b> im OneDrive-Ordner gespeichert${FS.handle ? ` (Ordner „${esc(FS.handle.name)}“ ist nicht freigegeben)` : ''}.<button class="btn pri sm" data-act="${FS.handle ? 'folder' : 'folder-new'}">${FS.handle ? 'Ordner verbinden' : 'OneDrive-Ordner wählen'}</button></div>`);
+  if (FS.supported && !FS.ok) app.insertAdjacentHTML('afterbegin', `<div class="banner err"><span><b>Achtung:</b> Daten und PDFs werden gerade <b>nicht</b> im OneDrive-Ordner gespeichert${FS.handle ? ` (Ordner „${esc(FS.handle.name)}“ ist nicht freigegeben)` : ''}.</span><button class="btn pri sm" data-act="${FS.handle ? 'folder' : 'folder-new'}">${FS.handle ? 'Ordner verbinden' : 'OneDrive-Ordner wählen'}</button></div>`);
   if (!srvOk()) app.insertAdjacentHTML('afterbegin', `<div class="banner" data-syncbanner="1"><span><b>Abgleich Handy ↔ PC</b> ist auf diesem Gerät noch nicht eingerichtet.</span><a class="btn pri sm" href="#/einstellungen">Einrichten</a></div>`);
   const side = $('.side'); if (side) { side.classList.remove('more-open'); const mb = $('.more-btn'); if (mb) mb.classList.toggle('on', !!side.querySelector('a.more-item.on')); }
   window.scrollTo(0, 0);

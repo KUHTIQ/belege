@@ -49,7 +49,7 @@ html[data-theme="dunkel"]{
   --gold-text:#F5C843; --gold-text-2:#F2C230; --on-gold:#1A1203; --on-brand:#FFFFFF; --intern-bg:rgba(242,194,48,.06);
   --side-bg:rgba(7,18,14,.82); --side-text:#E8EFEB; --side-muted:#AFC2B7; --side-hover:rgba(242,194,48,.08); --side-on:rgba(242,194,48,.12);
   --logo-bg:transparent; --mtop-bg:rgba(5,12,10,.85); --mtop-line:#F2C230;
-  --pri-bg:linear-gradient(180deg,#0B6B41,#004225); --pri-line:#1F8A58; --pri-hover:#0B6B41; --toast-bg:#0F211A;
+  --pri-bg:var(--gold-grad); --pri-line:#FFD966; --pri-hover:var(--gold-grad); --toast-bg:#0F211A;
   --banner-bg:rgba(242,194,48,.08); --banner-line:rgba(242,194,48,.45); --lock-bg:rgba(75,227,166,.09); --lock-line:rgba(75,227,166,.4);
   --err-soft:rgba(255,138,138,.10); --err-line:rgba(255,138,138,.5); --warn-soft:rgba(255,196,92,.10); --warn-line:rgba(255,196,92,.5);
   --dot-warn:#FFC45C; --dot-ok:#4BE3A6; --sync-ok:#4BE3A6; --sync-err:#FF8A8A;
@@ -280,8 +280,8 @@ html[data-theme="dunkel"] .kpi b{font-size:23px;font-weight:750;background:var(-
 /* Knöpfe */
 html[data-theme="dunkel"] .btn{border-color:var(--line-2);background:rgba(255,255,255,.03)}
 html[data-theme="dunkel"] .btn:hover{border-color:var(--gold);box-shadow:0 0 0 1px rgba(242,194,48,.25)}
-html[data-theme="dunkel"] .btn.pri{background:var(--pri-bg);border-color:var(--pri-line);box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
-html[data-theme="dunkel"] .btn.pri:hover{background:var(--pri-hover)}
+html[data-theme="dunkel"] .btn.pri{background:var(--pri-bg);border-color:var(--pri-line);color:var(--on-gold);font-weight:700;box-shadow:0 2px 14px rgba(242,194,48,.35),inset 0 1px 0 rgba(255,255,255,.5)}
+html[data-theme="dunkel"] .btn.pri:hover{background:var(--pri-hover);filter:brightness(1.08);box-shadow:0 2px 18px rgba(242,194,48,.5),inset 0 1px 0 rgba(255,255,255,.5)}
 html[data-theme="dunkel"] .btn.gold,html[data-theme="dunkel"] .side .btn,html[data-theme="dunkel"] .badge{background:var(--gold-grad);border-color:#FFD966;color:var(--on-gold);font-weight:700;box-shadow:0 2px 14px rgba(242,194,48,.35),inset 0 1px 0 rgba(255,255,255,.5)}
 html[data-theme="dunkel"] .btn.gold:hover{filter:brightness(1.08)}
 /* Eingaben */
@@ -365,3 +365,19 @@ html[data-theme="dunkel"] .hbar i{background:linear-gradient(90deg,#9C7208,#F2C2
 }
 @media (max-width:720px){html[data-theme="dunkel"] .kpi b{font-size:18px;white-space:nowrap}.kpi b{white-space:nowrap}}
 @media (max-width:720px){.chart .ax{font-size:17px}}
+
+/* ===== 1.25.1: Hinweisbalken im Glas-Look (nur Dunkel) ===== */
+html[data-theme="dunkel"]{--bn-tint:linear-gradient(90deg,rgba(242,194,48,.10),rgba(242,194,48,.03))}
+html[data-theme="dunkel"] .banner{position:relative;overflow:hidden;
+  background:linear-gradient(160deg,rgba(255,255,255,.05),rgba(255,255,255,0) 45%),var(--bn-tint),var(--card);
+  border-color:var(--banner-line);color:var(--text);
+  box-shadow:0 10px 28px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.05);
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+html[data-theme="dunkel"] .banner::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:var(--gold-line);box-shadow:0 0 14px rgba(242,194,48,.6)}
+html[data-theme="dunkel"] .banner.err{--bn-tint:linear-gradient(90deg,rgba(255,77,77,.22),rgba(255,77,77,.07));--banner-line:rgba(255,99,99,.55)}
+html[data-theme="dunkel"] .banner.err::before{background:linear-gradient(90deg,rgba(255,70,70,0),#FF5A5A 20%,#FFB3B3 50%,#FF5A5A 80%,rgba(255,70,70,0));box-shadow:0 0 16px rgba(255,80,80,.75)}
+html[data-theme="dunkel"] .banner.err b:first-child{color:#FF8A8A;letter-spacing:.02em}
+html[data-theme="dunkel"] .banner.warn{--bn-tint:linear-gradient(90deg,rgba(255,196,92,.14),rgba(255,196,92,.05));--banner-line:rgba(255,196,92,.5)}
+html[data-theme="dunkel"] .banner.warn::before{background:linear-gradient(90deg,rgba(255,196,92,0),#FFC45C 30%,#FFE2A8 50%,#FFC45C 70%,rgba(255,196,92,0));box-shadow:0 0 14px rgba(255,196,92,.6)}
+html[data-theme="dunkel"] .banner.lock{--bn-tint:linear-gradient(rgba(75,227,166,.08),rgba(75,227,166,.08));--banner-line:rgba(75,227,166,.4)}
+html[data-theme="dunkel"] .banner.lock::before{background:linear-gradient(90deg,rgba(75,227,166,0),#4BE3A6 30%,#B6F7DC 50%,#4BE3A6 70%,rgba(75,227,166,0));box-shadow:0 0 14px rgba(75,227,166,.55)}
