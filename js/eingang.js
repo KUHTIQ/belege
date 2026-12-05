@@ -44,16 +44,16 @@ function viewEingang() {
   if (!srvOk()) return `<h1>Eingangsbelege</h1><div class="empty">Dafür muss zuerst der Abgleich eingerichtet sein (Einstellungen › Abgleich Handy ↔ PC).</div>`;
   if (!EIN.liste && !EIN.laden && !EIN.err) setTimeout(() => einLaden(), 0);
   const l = EIN.liste || [], f = EIN.filter;
-  const inTab = (e, k) => k === 'alle' || (k === 'neu' && e.status === 'neu') || (k === 'aussortiert' && e.status === 'aussortiert') || (k === 'geprueft' && e.status === 'geprueft' && istBeleg(e)) || (k === 'hochgeladen' && e.status === 'hochgeladen') || (k === 'info' && e.status === 'geprueft' && !istBeleg(e));
+  const inTab = (e, k) => k === 'alle' || (k === 'neu' && e.status === 'neu') || (k === 'aussortiert' && e.status === 'aussortiert') || (k === 'eigen' && e.status === 'eigen') || (k === 'geprueft' && e.status === 'geprueft' && istBeleg(e)) || (k === 'hochgeladen' && e.status === 'hochgeladen') || (k === 'info' && e.status === 'geprueft' && !istBeleg(e));
   const cnt = k => l.filter(e => inTab(e, k)).length;
   const qn = norm(EINQ);
   const rows = l.filter(e => inTab(e, f) && (!qn || norm([e.lieferant, e.betreff, einRnr(e), e.dateiname, e.notiz, e.typ, fmt(e.betrag), dde(e.datum)].join(' ')).includes(qn))).sort((a, b) => (b.datum + b.erfasst).localeCompare(a.datum + a.erfasst));
   const sum = rows.filter(e => e.waehrung !== 'USD' && istBeleg(e)).reduce((s2, e) => s2 + num(e.betrag), 0);
   const chip = e => e._speichert ? '<span class="chip">speichert …</span>' : (e.dublette && e.status === 'neu' ? '<span class="chip storniert">doppelt?</span> ' : '') + chip0(e);
-  const chip0 = e => e.status === 'hochgeladen' ? `<span class="chip abgerechnet">${esc(e.typ)} · bei DATEV</span>` : e.status === 'geprueft' && !istBeleg(e) ? `<span class="chip">${EIN_ARTKURZ[einArt(e)]}</span>` : e.status === 'neu' && !istBeleg(e) ? `<span class="chip offen">prüfen · ${EIN_ARTKURZ[einArt(e)]}?</span>` : e.status === 'geprueft' ? `<span class="chip bezahlt">${esc(e.typ)} ${String(e.nr).padStart(3, '0')}</span>${einArt(e) === 'rechnung' && e.zahlung ? (e.zahlung.status === 'offen' ? ' <span class="chip offen">zu zahlen</span>' : e.zahlung.status === 'automatisch' ? ' <span class="chip">Lastschrift</span>' : ' <span class="chip bezahlt">bezahlt</span>') : ''}` : e.status === 'hochgeladen' ? `<span class="chip abgerechnet">bei DATEV</span>` : e.status === 'aussortiert' ? '<span class="chip storniert">aussortiert</span>' : '<span class="chip offen">prüfen</span>';
+  const chip0 = e => e.status === 'hochgeladen' ? `<span class="chip abgerechnet">${esc(e.typ)} · bei DATEV</span>` : e.status === 'geprueft' && !istBeleg(e) ? `<span class="chip">${EIN_ARTKURZ[einArt(e)]}</span>` : e.status === 'neu' && !istBeleg(e) ? `<span class="chip offen">prüfen · ${EIN_ARTKURZ[einArt(e)]}?</span>` : e.status === 'geprueft' ? `<span class="chip bezahlt">${esc(e.typ)} ${String(e.nr).padStart(3, '0')}</span>${einArt(e) === 'rechnung' && e.zahlung ? (e.zahlung.status === 'offen' ? ' <span class="chip offen">zu zahlen</span>' : e.zahlung.status === 'automatisch' ? ' <span class="chip">Lastschrift</span>' : ' <span class="chip bezahlt">bezahlt</span>') : ''}` : e.status === 'hochgeladen' ? `<span class="chip abgerechnet">bei DATEV</span>` : e.status === 'aussortiert' ? '<span class="chip storniert">aussortiert</span>' : e.status === 'eigen' ? '<span class="chip">selbst ablegen</span>' : '<span class="chip offen">prüfen</span>';
   return `<div class="bar"><h1 style="margin:0">Eingangsbelege</h1><span class="grow"></span><a class="btn" href="#/hinzu">+ Beleg hinzufügen</a><button class="btn pri" data-act="ein-sammeln" ${EIN.laden ? 'disabled' : ''}>${EIN.laden ? 'Lädt …' : 'Jetzt einsammeln'}</button></div>
   <div class="bar"><input class="search" placeholder="Suchen: Lieferant, Rechnungsnr., Betrag …" value="${esc(EINQ)}" data-f="einq"></div>
-  <div class="tabs" style="margin-bottom:14px">${[['neu', 'Zu prüfen'], ['geprueft', 'Bereit für DATEV'], ['hochgeladen', 'Bei DATEV'], ['info', 'Info & Verlauf'], ['aussortiert', 'Aussortiert'], ['alle', 'Alle']].map(([k, t]) => `<a href="#/eingang" data-act="ein-filter" data-f="${k}" class="${f === k ? 'on' : ''}">${t}${k !== 'alle' ? ` (${cnt(k)})` : ''}</a>`).join('')}</div>
+  <div class="tabs" style="margin-bottom:14px">${[['neu', 'Zu prüfen'], ['geprueft', 'Bereit für DATEV'], ['hochgeladen', 'Bei DATEV'], ['info', 'Info & Verlauf'], ['eigen', 'Selbst ablegen'], ['aussortiert', 'Aussortiert'], ['alle', 'Alle']].map(([k, t]) => `<a href="#/eingang" data-act="ein-filter" data-f="${k}" class="${f === k ? 'on' : ''}">${t}${k !== 'alle' ? ` (${cnt(k)})` : ''}</a>`).join('')}</div>
   ${EIN.err ? `<div class="banner err">${esc(EIN.err)}</div>` : ''}
   ${!EIN.liste ? `<div class="empty">${EIN.laden ? 'Belege werden geladen …' : 'Noch nichts geladen.'}</div>` : rows.length ? `${f === 'geprueft' ? `<div class="banner">Nach dem Hochladen zu DATEV Unternehmen online: Belege anhaken und <button class="btn sm pri" data-act="ein-hoch">Als hochgeladen markieren</button> <button class="btn sm" data-act="ein-alle">alle an/aus</button><br><span class="small muted">Sie wandern dann nach „3 Hochgeladen › Jahr › Quartal › Belegtyp“.</span></div>` : ''}<table class="list"><thead><tr>${f === 'geprueft' ? '<th></th>' : ''}<th>Datum</th><th>Lieferant</th><th class="hide-m">Betreff</th><th class="hide-m">Postfach</th><th class="r">Betrag</th><th>Status</th></tr></thead><tbody>
   ${rows.map(e => `<tr data-ein="${esc(e.id)}">${f === 'geprueft' ? `<td style="width:28px"><input type="checkbox" data-act="ein-ausw" data-id="${esc(e.id)}" ${EINAUSW.has(e.id) ? 'checked' : ''}></td>` : ''}<td class="mono">${dde(e.datum)}</td><td>${esc(e.lieferant)}</td><td class="hide-m small">${esc(e.betreff)}</td><td class="hide-m small muted">${esc(String(e.postfach).split('@')[0])}</td><td class="r mono">${einBetrag(e)}</td><td>${chip(e)}</td></tr>`).join('')}
@@ -92,15 +92,16 @@ async function einOeffnen(id) {
     ${e.thread ? `<a class="small" href="https://mail.google.com/mail/u/?authuser=${encodeURIComponent(S().mail.absender || '')}#all/${esc(e.thread)}" target="_blank" rel="noopener">Mail in Gmail öffnen ↗</a>` : ''}
     ${eingeordnet(e) ? `<div class="small muted">Abgelegt als: ${esc(e.dateiname)}${e.status === 'hochgeladen' ? ` · zu DATEV hochgeladen am ${dde(e.hochgeladenAm)} <button type="button" class="btn sm" data-act="ein-hoch-zurueck" data-id="${esc(e.id)}">doch nicht hochgeladen</button>` : ''}</div>` : ''}
   </form></div>
-  <div class="actions">${e.status !== 'neu' ? '<button class="btn" data-m="neu" style="margin-right:auto">Zurück zu „Zu prüfen“</button>' : ''}${e.status !== 'aussortiert' ? '<button class="btn danger" data-m="aussortiert">Aussortieren</button>' : ''}<button class="btn pri" data-m="geprueft">${eingeordnet(e) ? 'Änderungen speichern' : 'Geprüft – ablegen'}</button></div>`,
+  <div class="actions">${e.status !== 'neu' ? '<button class="btn" data-m="neu" style="margin-right:auto">Zurück zu „Zu prüfen“</button>' : ''}${e.status !== 'eigen' ? '<button class="btn" data-m="eigen" title="Urkunde oder Dokument ohne Bezug zur Buchhaltung – geht nicht zu DATEV, du legst es selbst ab">Kein Beleg – selbst ablegen</button>' : ''}${e.status !== 'aussortiert' ? '<button class="btn danger" data-m="aussortiert">Aussortieren</button>' : ''}<button class="btn pri" data-m="geprueft">${eingeordnet(e) ? 'Änderungen speichern' : 'Geprüft – ablegen'}</button></div>`,
     async act => {
       const fd = Object.fromEntries(new FormData($('#einf')));
       const beleg = ['rechnung', 'gutschrift'].includes(fd.art);
+      if (act === 'eigen' && !(await einEigenMoeglich())) return false;
       if (act === 'geprueft' && beleg && !fd.typ) return toast('Bitte einen Belegtyp wählen.', true);
       const lab = String(fd.label || '').trim();
       if (lab !== einLabelFuer({ lieferant: fd.lieferant || e.lieferant })) { S().eingang = { ...(S().eingang || {}), labels: { ...((S().eingang || {}).labels || {}), [norm(fd.lieferant || e.lieferant)]: lab } }; save(); }
       const betrag = String(fd.betrag).trim() === '' ? null : num(fd.betrag);
-      const daten = { id: e.id, status: act === 'geprueft' && e.status === 'hochgeladen' && beleg ? 'hochgeladen' : act, typ: fd.typ, lieferant: fd.lieferant.trim() || e.lieferant, datum: fd.datum || e.datum, betrag, waehrung: fd.waehrung, notiz: fd.notiz, rnr: fd.rnr.trim(), art: fd.art, label: lab, zahlung: fd.art === 'rechnung' ? zahlAusForm(fd, e) : undefined };
+      const daten = { id: e.id, status: act === 'geprueft' && e.status === 'hochgeladen' && beleg ? 'hochgeladen' : act, typ: fd.typ, lieferant: fd.lieferant.trim() || e.lieferant, datum: fd.datum || e.datum, betrag, waehrung: fd.waehrung, notiz: fd.notiz, rnr: fd.rnr.trim(), art: fd.art, label: lab, zahlung: fd.art === 'rechnung' && act !== 'eigen' ? zahlAusForm(fd, e) : undefined };
       // Sofort in der App übernehmen, Server (Drive-Ablage, Gmail-Label) arbeitet im Hintergrund – der Google-Server braucht dafür oft 5–15 Sekunden.
       einSpeichernHintergrund(e, daten, act === 'geprueft' && e.status !== 'hochgeladen' && FS.ok ? EIN.blob : null, beleg);
       einBadge(); route();
@@ -123,6 +124,13 @@ async function einOeffnen(id) {
 }
 // Speichern im Hintergrund: Eintrag sofort lokal ändern, Aufrufe nacheinander an den Server (der arbeitet ohnehin einen nach dem anderen ab).
 let EIN_WARTE = Promise.resolve(), EIN_OFFEN = 0;
+// „Selbst ablegen“ braucht Server v11 – ältere Server würden den Beleg nicht verschieben. Version einmal je Sitzung abfragen.
+let EIN_SRVV = null;
+async function einEigenMoeglich() {
+  if (EIN_SRVV === null) { try { EIN_SRVV = Number((await srv('ping')).version) || 0; } catch { return true; } }
+  if (EIN_SRVV >= 11) return true;
+  toast('„Selbst ablegen“ braucht das Server-Update (v11). Bis dahin bitte „Aussortieren“ nehmen.', true); return false;
+}
 function einSpeichernHintergrund(e, daten, blob, beleg) {
   const vorher = { ...e };
   ['lieferant', 'datum', 'betrag', 'waehrung', 'typ', 'notiz', 'rnr', 'art', 'label'].forEach(k => { if (daten[k] !== undefined) e[k] = daten[k]; });
@@ -136,7 +144,7 @@ function einSpeichernHintergrund(e, daten, blob, beleg) {
       if (--EIN_OFFEN === 0) EIN.liste = j.liste;
       if (blob) { try { await writePath(beleg ? ['Eingangsbelege', '2 Bereit für DATEV', j.eintrag.typ, j.eintrag.dateiname] : ['Eingangsbelege', '4 Info & Korrespondenz', j.eintrag.lieferant, j.eintrag.dateiname], blob); } catch { } }
       if (!EIN_OFFEN) setTimeout(oneDriveSpiegeln, 300);
-      toast(daten.status === 'geprueft' || daten.status === 'hochgeladen' ? `Gespeichert: „${j.eintrag.dateiname}“.` : daten.status === 'aussortiert' ? 'Beleg aussortiert.' : 'Zurück in „Zu prüfen“.');
+      toast(daten.status === 'geprueft' || daten.status === 'hochgeladen' ? `Gespeichert: „${j.eintrag.dateiname}“.` : daten.status === 'aussortiert' ? 'Beleg aussortiert.' : daten.status === 'eigen' ? 'Liegt unter „Selbst ablegen“ – geht nicht zu DATEV.' : 'Zurück in „Zu prüfen“.');
     } catch (err) {
       EIN_OFFEN--; const i = (EIN.liste || []).findIndex(x => x.id === e.id); if (i >= 0) EIN.liste[i] = vorher;
       toast(`Speichern fehlgeschlagen (${vorher.lieferant}): ${err.message} – bitte nochmal.`, true);
@@ -273,8 +281,9 @@ async function hzFragen(e, file, postenVor, zaehler) {
   const cb = async act => {
     const fd = Object.fromEntries(new FormData($('#hzf')));
     const was = fd.was;
-    if (act === 'aussortiert') {
-      try { const j = await srv('eingangSetzen', { id: e.id, status: 'aussortiert' }); EIN.liste = j.liste; einBadge(); fertig = true; return true; } catch (err) { toast('Fehlgeschlagen: ' + err.message, true); return false; }
+    if (act === 'aussortiert' || act === 'eigen') {
+      if (act === 'eigen' && !(await einEigenMoeglich())) return false;
+      try { const j = await srv('eingangSetzen', { id: e.id, status: act }); EIN.liste = j.liste; einBadge(); fertig = true; return true; } catch (err) { toast('Fehlgeschlagen: ' + err.message, true); return false; }
     }
     if (act !== 'ok') return false;
     const posten = was === 'nachzuegler' ? (HZ.fehlend || []).find(p => p.id === fd.posten) : null;
@@ -309,7 +318,7 @@ async function hzFragen(e, file, postenVor, zaehler) {
     <div><label>Notiz (optional)</label><input name="notiz" value=""></div>
     <div class="small muted">Wird automatisch die Ablage in Google Drive${FS.ok ? ' und OneDrive' : ''}.</div>
   </form></div>
-  <div class="actions"><button class="btn danger" data-m="aussortiert" style="margin-right:auto">Aussortieren</button><button class="btn pri" data-m="ok">Ablegen</button></div>`, cb, true);
+  <div class="actions"><button class="btn danger" data-m="aussortiert" style="margin-right:auto">Aussortieren</button><button class="btn" data-m="eigen" title="Urkunde oder Dokument ohne Bezug zur Buchhaltung – geht nicht zu DATEV, du legst es selbst ab">Kein Beleg – selbst ablegen</button><button class="btn pri" data-m="ok">Ablegen</button></div>`, cb, true);
   const f = $('#hzf');
   const umschalten = () => {
     const was = (f.querySelector('[name=was]:checked') || {}).value;
@@ -356,6 +365,7 @@ function hzPostenForm() {
 function einPfad(e) {
   if (!e || !e.dateiname) return null;
   if (e.status === 'hochgeladen') return ['Eingangsbelege', '3 Hochgeladen', String(e.datum).slice(0, 4), hzQuartal(e.datum), e.typ || 'Ohne Typ', e.dateiname];
+  if (e.status === 'eigen') return ['Eingangsbelege', '5 Selbst ablegen', e.dateiname];
   if (e.status === 'geprueft') return istBeleg(e) ? ['Eingangsbelege', '2 Bereit für DATEV', e.typ, e.dateiname] : ['Eingangsbelege', '4 Info & Korrespondenz', hzSauber(e.lieferant) || 'Unbekannt', e.dateiname];
   return null;
 }

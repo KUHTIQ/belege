@@ -6,7 +6,7 @@ const DOMAIN = 'kuhtiq.de';
 const POSTFAECHER = ['invoice', 'office', 'vertrieb', 'einkauf'];
 const APP = 'https://kuhtiq.github.io/belege/#/eingang';
 const EIN = ['Eingangsbelege'];
-const ST = { neu: '1 Zu prüfen', geprueft: '2 Bereit für DATEV', hochgeladen: '3 Hochgeladen', aussortiert: '0 Aussortiert', info: '4 Info & Korrespondenz' };
+const ST = { neu: '1 Zu prüfen', geprueft: '2 Bereit für DATEV', hochgeladen: '3 Hochgeladen', aussortiert: '0 Aussortiert', eigen: '5 Selbst ablegen', info: '4 Info & Korrespondenz' };
 const BELEGARTEN = ['rechnung', 'gutschrift'];
 const NACHTRAG = 'Nachträge';
 const FEHLEND = 'fehlende-belege.json';
@@ -25,7 +25,7 @@ function doPost(e) {
   const lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
     try { triggerPruefen(); } catch (x) { }
-    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 10 });
+    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 11 });
     if (r.cmd === 'fehlerprotokoll') { const f = datei([FEHLERDATEI]); return aus({ ok: true, text: f ? f.getBlob().getDataAsString('UTF-8') : '' }); }
     if (r.cmd === 'get') { const f = datei(r.pfad); return aus({ ok: true, data: f ? f.getBlob().getDataAsString('UTF-8') : null, ver: ver(r.pfad) }); }
     if (r.cmd === 'put') {
@@ -198,6 +198,7 @@ function setzen(r) {
     else f.moveTo(ordner([...EIN, ST.geprueft, e2.typ], true));
   }
   else if (status === 'aussortiert') f.moveTo(ordner([...EIN, ST.aussortiert], true));
+  else if (status === 'eigen') f.moveTo(ordner([...EIN, ST.eigen], true));
   else if (status === 'neu') f.moveTo(ordner([...EIN, ST.neu], true));
   e2.status = status; e2.dateiname = f.getName(); e2.geaendert = new Date().toISOString();
   if (r.posten) e2.posten = r.posten;
@@ -431,7 +432,7 @@ function datumRaten(t) {
 // Weiche Dubletten-Prüfung: gleiche Rechnungsnummer und gleicher Betrag.
 function dublettePruefen(e2, l) {
   if (e2.dublette || !e2.rnr) return;
-  const d = l.find(x => x !== e2 && x.status !== 'aussortiert' && x.rnr && x.rnr.toLowerCase() === e2.rnr.toLowerCase() && (!x.betrag || !e2.betrag || Math.abs(x.betrag - e2.betrag) < 0.01));
+  const d = l.find(x => x !== e2 && x.status !== 'aussortiert' && x.status !== 'eigen' && x.rnr && x.rnr.toLowerCase() === e2.rnr.toLowerCase() && (!x.betrag || !e2.betrag || Math.abs(x.betrag - e2.betrag) < 0.01));
   if (d) e2.dublette = d.id;
 }
 // Nachgereichter Beleg (aus der App hochgeladen oder im Drive-Ordner „Nachträge“ abgelegt).

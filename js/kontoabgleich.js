@@ -56,7 +56,7 @@ function kaLesen(text) {
 }
 // Abgleich einer Buchung gegen Eingangsbelege und vorhandene Posten.
 function kaPruefen(liste) {
-  const ab = kaStichtag(), belege = (EIN.liste || []).filter(e => e.status !== 'aussortiert' && istBeleg(e)), gesehen = {};
+  const ab = kaStichtag(), belege = (EIN.liste || []).filter(e => e.status !== 'aussortiert' && e.status !== 'eigen' && istBeleg(e)), gesehen = {};
   const tage = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
   const hatBetrag = e => e.betrag !== null && e.betrag !== '' && e.betrag !== undefined;
   const punkte = (b, e) => {
