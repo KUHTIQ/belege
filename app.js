@@ -1,6 +1,6 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 'use strict';
-const APPVERSION = '1.21.0';
+const APPVERSION = '1.22.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -175,6 +175,7 @@ const BELEGARTEN = ['rechnung', 'gutschrift'];
 const NACHTRAG = 'Nachträge';
 const FEHLEND = 'fehlende-belege.json';
 const IGNORIEREN_STD = ['ionos'];
+const FEHLERDATEI = 'Fehlerprotokoll.txt';
 
 // Einmalig ausführen (oben „Ausführen“): richtet das automatische Einsammeln alle 15 Minuten ein.
 function einrichten() { triggerPruefen(); sammelnIntern(true); analyseNachholen(30); taeglich(); }
@@ -184,11 +185,12 @@ function doGet() { return ContentService.createTextOutput('KUHTIQ Belege Server 
 function doPost(e) {
   let r;
   try { r = JSON.parse(e.postData.contents); } catch (x) { return aus({ ok: false, err: 'Ungültige Anfrage' }); }
-  if (r.key !== SCHLUESSEL) return aus({ ok: false, err: 'Falscher Schlüssel' });
+  if (r.key !== SCHLUESSEL) { fehlerMerken('Zugriff', 'Anfrage mit falschem Schlüssel (Befehl ' + String(r.cmd).slice(0, 30) + ')', true); return aus({ ok: false, err: 'Falscher Schlüssel' }); }
   const lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
     try { triggerPruefen(); } catch (x) { }
-    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 8 });
+    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 9 });
+    if (r.cmd === 'fehlerprotokoll') { const f = datei([FEHLERDATEI]); return aus({ ok: true, text: f ? f.getBlob().getDataAsString('UTF-8') : '' }); }
     if (r.cmd === 'get') { const f = datei(r.pfad); return aus({ ok: true, data: f ? f.getBlob().getDataAsString('UTF-8') : null, ver: ver(r.pfad) }); }
     if (r.cmd === 'put') {
       if (r.ver !== undefined && r.ver !== ver(r.pfad)) return aus({ ok: false, konflikt: true });
@@ -213,10 +215,23 @@ function doPost(e) {
     if (r.cmd === 'lieferantenAnalyse') return aus({ ok: true, liste: lieferantenAnalyse() });
     return aus({ ok: false, err: 'Unbekannter Befehl' });
   } catch (x) {
+    fehlerMerken('Befehl ' + r.cmd, x);
     return aus({ ok: false, err: String((x && x.message) || x) });
   } finally { lock.releaseLock(); }
 }
 
+// Fehlerprotokoll: nur Fehler, eine Zeile je Fehler, die letzten 300 Zeilen in „KUHTIQ Belege/Fehlerprotokoll.txt“.
+function fehlerMerken(wo, x, selten) {
+  try {
+    if (selten) { const c = CacheService.getScriptCache(), k = 'fp:' + wo; if (c.get(k)) return; c.put(k, '1', 600); }
+    const zeit = Utilities.formatDate(new Date(), 'Europe/Berlin', 'yyyy-MM-dd HH:mm:ss');
+    const text = String((x && (x.stack || x.message)) || x).replace(/\s+/g, ' ').slice(0, 500);
+    const f = datei([FEHLERDATEI]), alt = f ? f.getBlob().getDataAsString('UTF-8').split('\n').filter(String) : [];
+    alt.push(zeit + ' | ' + wo + ' | ' + text);
+    const neu = alt.slice(-300).join('\n') + '\n';
+    if (f) f.setContent(neu); else ordner([], true).createFile(FEHLERDATEI, neu, 'text/plain');
+  } catch (y) { }
+}
 function aus(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 function name(p) { return p[p.length - 1]; }
 function ver(p, neu) {
@@ -272,7 +287,7 @@ function abDatum() {
 }
 function register() { const f = datei([...EIN, 'register.json']); return f ? JSON.parse(f.getBlob().getDataAsString('UTF-8')) : []; }
 function registerSpeichern(l) { const t = JSON.stringify(l); schreiben([...EIN, 'register.json'], Utilities.newBlob(t, 'application/json', 'register.json'), t); }
-function sammeln() { const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return; try { sammelnIntern(true); nachtraegeOrdner(); analyseNachholen(8); md5Nachholen(null, 25); } finally { lock.releaseLock(); } }
+function sammeln() { const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return; try { sammelnIntern(true); nachtraegeOrdner(); analyseNachholen(8); md5Nachholen(null, 25); } catch (x) { fehlerMerken('Einsammeln', x); throw x; } finally { lock.releaseLock(); } }
 function sammelnIntern(melden) {
   const liste = register(), bekannt = new Set(liste.map(x => x.msg));
   const kw = '{subject:rechnung subject:invoice subject:receipt subject:quittung subject:beleg subject:bill subject:gutschrift subject:zahlungsbeleg subject:"your order" filename:rechnung filename:invoice filename:receipt filename:quittung}';
@@ -491,7 +506,8 @@ function zahlBetrag(e2) { const z = e2.zahlung || {}; const b = Number(e2.betrag
 function offeneZahlungen() { return register().filter(e2 => (e2.status === 'geprueft' || e2.status === 'hochgeladen') && (e2.art === 'rechnung' || !e2.art) && e2.zahlung && e2.zahlung.status === 'offen'); }
 function geld(n, w) { return Number(n || 0).toFixed(2).replace('.', ',') + (w === 'USD' ? ' $' : ' €'); }
 function ddmm(d) { return d ? d.slice(8, 10) + '.' + d.slice(5, 7) + '.' + d.slice(0, 4) : ''; }
-function taeglich() {
+function taeglich() { try { taeglichIntern(); } catch (x) { fehlerMerken('Tagesroutine 7 Uhr', x); throw x; } }
+function taeglichIntern() {
   const P = PropertiesService.getScriptProperties(), h = heute(), zt = naechsterZahltag(h), folgender = naechsterZahltag(tagPlus(zt, 1));
   const offen = offeneZahlungen();
   const faelligZahltag = offen.filter(e2 => frist(e2) < folgender).sort((a, b) => frist(a).localeCompare(frist(b)));
@@ -688,6 +704,7 @@ function syncNow() {
       if (stj(stripSaved(DB.data)) !== stj(stripSaved(loc))) { merged = mergeData(loc, DB.data, merged); nochmal = true; }
       const changed = stj(stripSaved(merged)) !== stj(stripSaved(DB.data));
       DB.data = merged; await kvSet('data', DB.data);
+      doppelteNummernWarnen();
       if (changed && FS.ok) { try { await folderWrite(); } catch { } }
       SYNC.state = 'ok'; SYNC.last = new Date(); SYNC.err = '';
       if (nochmal) syncSoon();
@@ -698,6 +715,10 @@ function syncNow() {
   })();
   return SYNC.busy;
 }
+// Vergebene Nummer sofort zum Server schicken, damit das andere Gerät sie nicht noch einmal vergibt.
+async function nummerSofortAbgleichen() { if (srvOk()) { clearTimeout(SYNC.timer); if (SYNC.busy) await SYNC.busy; await syncNow(); } }
+function doppelteNummern() { const g = {}; for (const b of DB.data.belege) if (b.nummer) (g[b.nummer] ||= []).push(b); return Object.keys(g).filter(n => g[n].length > 1); }
+function doppelteNummernWarnen() { const d = doppelteNummern(); if (d.length) toast('Achtung: Nummer doppelt vergeben (' + d.join(', ') + '). Bitte einen der Belege stornieren und Kai/Claude Bescheid geben.', true); }
 function syncSoon() { clearTimeout(SYNC.timer); if (srvOk()) SYNC.timer = setTimeout(syncNow, 1500); }
 function syncText() { return !srvOk() ? '☁ Abgleich einrichten' : SYNC.state === 'ok' ? '☁ Abgeglichen ' + SYNC.last.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : SYNC.state === 'laeuft' ? '☁ Gleicht ab …' : SYNC.state === 'fehler' ? '☁ Offline – erneut' : '☁ Abgleich …'; }
 function renderSync() {
@@ -2196,6 +2217,7 @@ async function finalize(b) {
   assignNumber(b);
   b.status = 'offen'; b.abgeschlossen = new Date().toISOString();
   await save();
+  await nummerSofortAbgleichen(); b = belegById(b.id) || b; if (CUR && CUR.id === b.id) CUR = b;
   const blob = await pdfBlob(b);
   const ok = await storePdf(b, blob);
   if (!ok) download(blob, pdfName(b));
@@ -2207,11 +2229,12 @@ async function storno(b) {
   if (srvOk() && !(await syncNow()) && !confirm(`Der Abgleich mit Google Drive hat nicht geklappt (${SYNC.err}).\n\nTrotzdem stornieren? Es kann eine Nummer doppelt vergeben werden.`)) return;
   b = belegById(b.id) || b;
   if (b.status === 'storniert') { route(); return toast('Diese Rechnung wurde schon storniert.', true); }
-  const s = newBeleg('storno');
+  let s = newBeleg('storno');
   Object.assign(s, { kundeId: b.kundeId, adresse: b.adresse, positionen: b.positionen.map(p => ({ ...p, menge: -num(p.menge) })), gesamtrabatt: b.gesamtrabatt, vorgang: b.vorgang, vorgangRechnung: b.nummer, bezugId: b.id, leistungsdatum: b.leistungsdatum || b.datum, steuerhinweis: b.steuerhinweis, bezug: `Storno zur Rechnung ${b.nummer} vom ${dde(b.datum)}`, hinweise: 'Der Betrag wird verrechnet bzw. erstattet.' });
   assignNumber(s); s.status = 'offen'; s.abgeschlossen = new Date().toISOString();
   b.status = 'storniert';
   await save();
+  await nummerSofortAbgleichen(); const sid = s.id; s = belegById(sid) || s;
   const blob = await pdfBlob(s); if (!(await storePdf(s, blob))) download(blob, pdfName(s));
   location.hash = '#/beleg/' + s.id; toast(`Stornorechnung ${s.nummer} erstellt.`);
 }
