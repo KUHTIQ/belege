@@ -1,0 +1,318 @@
+/* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
+/* KUHTIQ Belege – Kern: Hilfen, Datenmodell, Speicher, Rechnen, Kunden, Nummern, Belege, Router, Modal, Combo-Suche. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
+'use strict';
+const APPVERSION = '1.23.0';
+const DATAFILE = 'kuhtiq-daten.json';
+
+// ---------- Hilfen ----------
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
+const num = v => { if (typeof v === 'number') return isFinite(v) ? v : 0; let s = String(v ?? '').trim().replace(/[\s€%]/g, ''); if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.'); const n = parseFloat(s); return isFinite(n) ? n : 0; };
+const fmt = (n, max = 2) => num(n).toLocaleString('de-DE', { minimumFractionDigits: Math.min(2, max), maximumFractionDigits: max });
+const eur = n => KPDF.money(num(n));
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
+const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+const dde = KPDF.dde;
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const norm = s => String(s ?? '').toLowerCase();
+const ART = { angebot: 'Angebot', auftrag: 'Auftrag', rechnung: 'Rechnung', storno: 'Stornorechnung', spende: 'Sachspende' };
+const ARTPL = { angebot: 'Angebote', auftrag: 'Aufträge', rechnung: 'Rechnungen', spende: 'Sachspenden' };
+const PREFIX = { angebot: 'AN-', auftrag: 'AB-', rechnung: '', storno: 'ST-' };
+const STATUS = { entwurf: 'Entwurf', offen: 'Offen', angenommen: 'Angenommen', abgelehnt: 'Abgelehnt', abgerechnet: 'Abgerechnet', bezahlt: 'Bezahlt', storniert: 'Storniert', teilbezahlt: 'Teilbezahlt', ueberfaellig: 'Überfällig' };
+
+const EINHEITEN = ['Stk.', 'pauschal', 'Std.', 'm', 'lfm', 'm²', 'm³', 'km', 'Paar', 'Satz', 'Set', 'Paket', 'Karton', 'Palette', 'Rolle', 'Flasche'];
+const unitOptions = cur => (cur && !EINHEITEN.includes(cur) ? [cur, ...EINHEITEN] : EINHEITEN).map(u => `<option ${u === (cur || 'Stk.') ? 'selected' : ''}>${esc(u)}</option>`).join('');
+const ZAHLUNG = {
+  sofort: { label: 'Sofort fällig, ohne Abzug' },
+  t7: { label: '7 Tage netto', tage: 7 },
+  t14: { label: '14 Tage netto', tage: 14 },
+  t30: { label: '30 Tage netto', tage: 30 },
+  sk14: { label: '14 Tage netto, 7 Tage 2 % Skonto', tage: 14, skTage: 7, sk: 2 },
+  sk30: { label: '30 Tage netto, 10 Tage 2 % Skonto', tage: 30, skTage: 10, sk: 2 },
+  anz50: { label: '50 % Vorkasse, 50 % nach Lieferung', anz: 50 },
+  vorkasse: { label: 'Vorkasse' },
+  bar: { label: 'Barzahlung bei Übergabe' },
+  bezahlt: { label: 'Bereits bezahlt' },
+  keine: { label: '(keine Angabe)' }
+};
+const zahlungOptions = cur => Object.entries(ZAHLUNG).map(([k, z]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(z.label)}</option>`).join('');
+function zahlungText(b, c) {
+  const z = ZAHLUNG[b.zahlung]; if (!z || b.zahlung === 'keine' || b.art === 'storno') return '';
+  const re = b.art === 'rechnung', P = 'Zahlungsbedingungen: ';
+  if (b.zahlung === 'sofort') return P + 'Sofort fällig, ohne Abzug.';
+  if (b.zahlung === 'vorkasse') return P + 'Vorkasse. Die Lieferung erfolgt nach Zahlungseingang.';
+  if (z.anz) { c = c || calc(b); const a = r2(c.brutto * z.anz / 100); return P + `${z.anz} % Vorkasse (${eur(a)}) sofort fällig, Restzahlung ${100 - z.anz} % (${eur(r2(c.brutto - a))}) nach Lieferung.`; }
+  if (b.zahlung === 'bar') return P + 'Barzahlung bei Übergabe.';
+  if (b.zahlung === 'bezahlt') return re ? 'Der Rechnungsbetrag wurde bereits dankend erhalten.' : '';
+  let s = P + `Zahlbar innerhalb von ${z.tage} Tagen ohne Abzug` + (re ? `, spätestens bis ${dde(addDays(b.datum, z.tage))}.` : ' nach Rechnungsstellung.');
+  if (z.sk) {
+    if (re) { c = c || calc(b); const sk = r2(c.brutto * z.sk / 100); s += ` Bei Zahlung bis ${dde(addDays(b.datum, z.skTage))} gewähren wir ${z.sk} % Skonto (${eur(sk)}), Zahlbetrag dann ${eur(r2(c.brutto - sk))}.`; }
+    else s += ` Bei Zahlung innerhalb von ${z.skTage} Tagen ${z.sk} % Skonto.`;
+  }
+  return s;
+}
+const zeigeBank = b => b.art === 'rechnung' && !['bar', 'bezahlt'].includes(b.zahlung);
+
+function toast(msg, err) { const t = $('#toast'); t.textContent = msg; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, err ? 6000 : 2600); }
+
+// ---------- Datenmodell ----------
+function defaultData() {
+  return {
+    version: 1, savedAt: null,
+    settings: {
+      firma: {
+        name: 'KUHTIQ GmbH', strasse: 'Im Anger 10', plzOrt: '65529 Waldems', gf: 'Kai Humm',
+        registergericht: 'Amtsgericht Wiesbaden', hrb: 'HRB34493', ustid: 'DE363 569 255', steuernr: '',
+        bank: 'Kreissparkasse Limburg', iban: 'DE54 5115 0018 0090 9780 24', bic: '', kontoinhaber: 'Kai Uwe Humm'
+      },
+      nummern: { praefix: { angebot: 'AN', auftrag: 'AB', rechnung: 'RE', spende: 'SP' }, stellen: 4, startNeuesJahr: 1, zaehler: { angebot: { jahr: 2026, naechste: 1 }, auftrag: { jahr: 2026, naechste: 1 }, rechnung: { jahr: 2026, naechste: 1 }, spende: { jahr: 2026, naechste: 1 } } },
+      texte: {
+        rabattBezeichnung: 'Sonderrabatt', angebotGueltigTage: 14,
+        angebot: '',
+        auftrag: 'Vielen Dank für Ihren Auftrag, den wir hiermit bestätigen.\nLieferzeit: 1 bis 3 Tage nach Zahlungseingang',
+        rechnung: 'Lieferzeit: 1 bis 3 Tage nach Zahlungseingang\nDer Versand der Ware erfolgt nach Zahlungseingang.', zahlungStandard: 'sofort',
+        spende: 'Die oben aufgeführten Gegenstände wurden unentgeltlich als Sachspende zur Förderung des Feuerwehrwesens und des Ehrenamts übergeben. Eine Gegenleistung wurde nicht vereinbart.\nDer angegebene Wert entspricht dem Einkaufspreis zum Zeitpunkt der Übergabe.\nWir bitten um Ausstellung einer Zuwendungsbestätigung (Sachzuwendung) nach amtlichem Muster.',
+        steuerhinweis: 'Steuerfreie innergemeinschaftliche Lieferung gem. § 4 Nr. 1b UStG.'
+      },
+      kundennrNaechste: 1001,
+      mail: { absender: 'admin@kuhtiq.de', von: 'vertrieb@kuhtiq.de', clientId: '', signatur: 'KUHTIQ GmbH · Im Anger 10 · 65529 Waldems\nGeschäftsführer: Kai Humm · Amtsgericht Wiesbaden · HRB34493 · USt-IdNr. DE363 569 255', vorlagen: [
+        { id: 'v1', name: 'Angebot', art: 'angebot', betreff: 'Ihr Angebot {nummer} von der {firma}', text: '{anrede}\n\nvielen Dank für Ihre Anfrage. Anbei erhalten Sie unser Angebot {nummer} vom {datum} über {betrag} (brutto). Das Angebot ist gültig bis {gueltig}.\n\nFür Rückfragen stehe ich Ihnen gerne zur Verfügung. Wir freuen uns auf Ihren Auftrag.' },
+        { id: 'v2', name: 'Angebot nachfassen', art: 'angebot', betreff: 'Nachfrage zu unserem Angebot {nummer}', text: '{anrede}\n\nvor einigen Tagen haben wir Ihnen unser Angebot {nummer} über {betrag} gesendet. Haben Sie noch Fragen dazu? Das Angebot gilt noch bis {gueltig}. Zur Sicherheit finden Sie es noch einmal im Anhang.' },
+        { id: 'v3', name: 'Auftragsbestätigung', art: 'auftrag', betreff: 'Auftragsbestätigung {nummer}', text: '{anrede}\n\nvielen Dank für Ihren Auftrag. Anbei erhalten Sie unsere Auftragsbestätigung {nummer} vom {datum} über {betrag}. Bitte prüfen Sie die Angaben und melden Sie sich, falls etwas nicht stimmt.' },
+        { id: 'v4', name: 'Rechnung', art: 'rechnung', betreff: 'Rechnung {nummer} von der {firma}', text: '{anrede}\n\nanbei erhalten Sie unsere Rechnung {nummer} vom {datum} über {betrag}.\nBitte überweisen Sie den Betrag bis {faellig} unter Angabe der Rechnungsnummer {nummer}.\n\nVielen Dank für Ihren Auftrag.' },
+        { id: 'v5', name: 'Rechnung mit 50 % Anzahlung', art: 'rechnung', betreff: 'Rechnung {nummer}: Anzahlung', text: '{anrede}\n\nanbei erhalten Sie unsere Rechnung {nummer} vom {datum} über {betrag}.\nBitte überweisen Sie die Anzahlung von {anzahlung} umgehend unter Angabe der Rechnungsnummer {nummer}. Der Restbetrag ist nach Lieferung fällig.' },
+        { id: 'v6', name: 'Zahlungserinnerung', art: 'rechnung', betreff: 'Zahlungserinnerung zur Rechnung {nummer}', text: '{anrede}\n\nsicher ist es Ihrer Aufmerksamkeit entgangen: Unsere Rechnung {nummer} vom {datum} war am {faellig} fällig. Offen ist noch ein Betrag von {offen}.\nBitte überweisen Sie den Betrag in den nächsten Tagen. Sollten Sie bereits gezahlt haben, betrachten Sie diese Nachricht bitte als gegenstandslos.' },
+        { id: 'v7', name: 'Stornorechnung', art: 'storno', betreff: 'Stornorechnung {nummer}', text: '{anrede}\n\nanbei erhalten Sie unsere Stornorechnung {nummer}. {bezug}' },
+        { id: 'v8', name: 'Sachspende', art: 'spende', betreff: 'Sachspende {nummer}: Bitte um Zuwendungsbestätigung', text: '{anrede}\n\nanbei erhalten Sie den Beleg {nummer} zu unserer Sachspende vom {datum} im Wert von {netto}. Wir würden uns freuen, wenn Sie uns dafür eine Zuwendungsbestätigung (Sachzuwendung) nach amtlichem Muster ausstellen.' }
+      ] }
+    },
+    kunden: [{ id: uid(), kundennr: 'K-1000', typ: 'firma', firma: 'Malerbetriebe Hermann Brück GmbH & Co. KG', zusatz: '', anrede: '', vorname: '', nachname: '', strasse: 'Geister Landweg 8-13', plz: '48153', ort: 'Münster', land: 'Deutschland', email: '', telefon: '', ustid: '', rabatt: 0, notiz: '' }],
+    artikel: [
+      { id: uid(), nr: 'RE-001', name: 'Rettungsengel® Notfallstift 2-in-1', beschreibung: '', einheit: 'Stk.', ek: 0, vk: 10.92, steuer: 19, rabatt: 0 },
+      { id: uid(), nr: 'VS-001', name: 'Verpackung und Versand', beschreibung: '', einheit: 'pauschal', ek: 0, vk: 10.08, steuer: 19, rabatt: 0 }
+    ],
+    belege: []
+  };
+}
+function migrate(d) { const def = defaultData(); d.settings = Object.assign({}, def.settings, d.settings || {}); for (const k of ['firma', 'nummern', 'texte']) d.settings[k] = Object.assign({}, def.settings[k], d.settings[k] || {}); d.settings.texte.rechnung = String(d.settings.texte.rechnung || '').replace(/\nZahlungsbedingungen: Sofort fällig, ohne Abzug\./, ''); if (typeof d.settings.nummern.praefix !== 'object') d.settings.nummern = def.settings.nummern; d.settings.nummern.praefix.spende ||= 'SP'; d.settings.nummern.zaehler.spende ||= { jahr: 2026, naechste: 1 }; if (d.settings.mail) { d.settings.mail.absender ||= 'admin@kuhtiq.de'; if (d.settings.mail.von === undefined) d.settings.mail.von = 'vertrieb@kuhtiq.de'; } d.kunden ||= []; d.artikel ||= []; d.belege ||= []; return d; }
+
+const DB = { data: null };
+const S = () => DB.data.settings;
+
+// ---------- Speicher: IndexedDB + OneDrive-Ordner ----------
+let _db;
+function idb() { return _db ||= new Promise((res, rej) => { const r = indexedDB.open('kuhtiq-belege', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+async function kvGet(k) { const db = await idb(); return new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
+async function kvSet(k, v) { const db = await idb(); return new Promise((res, rej) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(v, k); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); }); }
+
+const FS = { handle: null, ok: false, supported: 'showDirectoryPicker' in window, error: '' };
+async function writePath(parts, content) {
+  let d = FS.handle;
+  for (const p of parts.slice(0, -1)) d = await d.getDirectoryHandle(p, { create: true });
+  const fh = await d.getFileHandle(parts[parts.length - 1], { create: true });
+  const w = await fh.createWritable(); await w.write(content); await w.close();
+}
+async function folderInit() {
+  if (!FS.supported) return;
+  FS.handle = await kvGet('dir');
+  if (FS.handle) { try { FS.ok = (await FS.handle.queryPermission({ mode: 'readwrite' })) === 'granted'; } catch { FS.ok = false; } if (FS.ok) await folderSync(); }
+}
+async function folderConnect(pickNew) {
+  try {
+    if (pickNew || !FS.handle) { FS.handle = await window.showDirectoryPicker({ id: 'kuhtiq', mode: 'readwrite', startIn: 'documents' }); await kvSet('dir', FS.handle); }
+    FS.ok = (await FS.handle.requestPermission({ mode: 'readwrite' })) === 'granted';
+    if (FS.ok) { await folderSync(); toast('Ordner verbunden: ' + FS.handle.name); await pdfAlle(true); }
+  } catch (e) { if (e.name !== 'AbortError') toast('Ordner konnte nicht verbunden werden: ' + e.message, true); }
+  renderStorage(); route();
+}
+async function pdfAlle(leise) {
+  if (!FS.ok) { if (!leise) await pdfsNachDrive(); return 0; }
+  let n = 0;
+  for (const b of DB.data.belege.filter(x => x.nummer)) { try { await writePath(pdfPfad(b), await pdfBlob(b)); b.pdfAbgelegt = FS.handle.name + ' › ' + pdfPfad(b).join(' › '); n++; } catch (e) { if (!leise) toast('Fehler bei ' + pdfName(b) + ': ' + e.message, true); } }
+  await save(); if (!leise || n) toast(n + ' PDF(s) im Ordner „' + FS.handle.name + '“ abgelegt (sortiert nach Belegart › Jahr).');
+  if (!leise && srvOk()) await pdfsNachDrive();
+  return n;
+}
+async function folderSync() {
+  try {
+    const fh = await FS.handle.getFileHandle(DATAFILE);
+    const d = JSON.parse(await (await fh.getFile()).text());
+    if (!DB.data.savedAt || (d.savedAt && d.savedAt > DB.data.savedAt)) { DB.data = migrate(d); await kvSet('data', DB.data); }
+    else if (d.savedAt !== DB.data.savedAt) await folderWrite();
+  } catch (e) { if (e.name === 'NotFoundError') await folderWrite(); else { FS.error = e.message; throw e; } }
+}
+async function folderWrite() {
+  await writePath([DATAFILE], JSON.stringify(DB.data, null, 1));
+  const t = today();
+  if ((await kvGet('lastBackup')) !== t) { await writePath(['Sicherungen', `kuhtiq-daten-${t}.json`], JSON.stringify(DB.data)); await kvSet('lastBackup', t); }
+}
+async function save() {
+  DB.data.savedAt = new Date().toISOString();
+  await kvSet('data', DB.data);
+  if (FS.ok) { try { await folderWrite(); FS.error = ''; } catch (e) { FS.ok = false; FS.error = e.message; toast('Speichern im Ordner fehlgeschlagen – Daten sind lokal gesichert. ' + e.message, true); } }
+  renderStorage();
+  syncSoon();
+}
+function renderStorage() {
+  const el = $('#storage'); if (!el) return;
+  if (!FS.supported) { el.innerHTML = `<span class="dot"></span>Nur lokal gespeichert<br><span class="small">Ordner-Speicherung braucht Chrome oder Edge am PC.</span>`; return; }
+  if (FS.ok) el.innerHTML = `<span class="dot ok"></span>Gespeichert in<br><b>${esc(FS.handle.name)}</b>`;
+  else if (FS.handle) el.innerHTML = `<span class="dot"></span>Ordner nicht verbunden<button class="btn sm" data-act="folder">„${esc(FS.handle.name)}“ verbinden</button>`;
+  else el.innerHTML = `<span class="dot"></span>Noch kein Speicherordner<button class="btn sm" data-act="folder-new">OneDrive-Ordner wählen</button>`;
+}
+
+
+// ---------- Rechnen ----------
+function calc(b) {
+  const rates = {}; let zw = 0, ek = 0;
+  const lines = b.positionen.map(p => {
+    const brutto = r2(num(p.menge) * num(p.preis));
+    const rab = r2(brutto * num(p.rabatt) / 100);
+    const net = r2(brutto - rab);
+    const rate = num(p.steuer);
+    rates[rate] = r2((rates[rate] || 0) + net); zw = r2(zw + net); ek += num(p.menge) * num(p.ek);
+    return { brutto, rab, net };
+  });
+  const gr = num(b.gesamtrabatt); let grAmt = 0;
+  const groups = Object.keys(rates).map(Number).sort((a, b) => b - a).map(rate => {
+    const ra = r2(rates[rate] * gr / 100); grAmt = r2(grAmt + ra);
+    const net = r2(rates[rate] - ra); return { rate, net, tax: r2(net * rate / 100) };
+  });
+  const netto = r2(zw - grAmt), steuer = r2(groups.reduce((s, g) => s + g.tax, 0));
+  return { lines, zwischensumme: zw, gesamtrabattBetrag: grAmt, netto, groups, steuer, brutto: r2(netto + steuer), ek: r2(ek), marge: r2(netto - ek) };
+}
+
+// ---------- Kunden / Adressen ----------
+const kundeById = id => DB.data.kunden.find(k => k.id === id);
+const kundeName = k => !k ? '' : (k.typ === 'firma' && k.firma ? k.firma : [k.vorname, k.nachname].filter(Boolean).join(' ') || k.firma);
+function kundeAddress(k) {
+  if (!k) return [];
+  const person = [k.anrede, k.vorname, k.nachname].filter(Boolean).join(' ');
+  const l = [];
+  if (k.typ === 'firma' && k.firma) { l.push(k.firma); if (k.zusatz) l.push(k.zusatz); else if (person) l.push('z. Hd. ' + person); }
+  else l.push(person || k.firma);
+  if (k.strasse) l.push(k.strasse);
+  l.push([k.plz, k.ort].filter(Boolean).join(' '));
+  if (k.land && !/^(deutschland|de|germany)$/i.test(k.land.trim())) l.push(k.land.toUpperCase());
+  return l.filter(Boolean);
+}
+const addressLines = b => b.adresse ? b.adresse : kundeAddress(kundeById(b.kundeId));
+
+// ---------- Nummern ----------
+const NKEY = art => art === 'storno' ? 'rechnung' : art;
+function fmtNr(art, y, z) { const n = S().nummern; return `${n.praefix[NKEY(art)]}-${y}-${String(z).padStart(num(n.stellen) || 4, '0')}`; }
+function takeNumber(art, datum) {
+  const n = S().nummern, c = n.zaehler[NKEY(art)], y = +datum.slice(0, 4);
+  if (y > c.jahr) { c.jahr = y; c.naechste = num(n.startNeuesJahr) || 1; }
+  return fmtNr(art, y, c.naechste++);
+}
+function previewNumber(art) {
+  const n = S().nummern, c = n.zaehler[NKEY(art)], y = new Date().getFullYear();
+  return fmtNr(art, y, y > c.jahr ? (num(n.startNeuesJahr) || 1) : c.naechste);
+}
+function assignNumber(b) {
+  b.nummer = takeNumber(b.art, b.datum);
+  if (DB.data.belege.some(x => x !== b && x.nummer === b.nummer)) throw new Error(`Die Nummer ${b.nummer} ist schon vergeben. Bitte unter Einstellungen den Zähler prüfen.`);
+}
+const shortNr = b => b.nummer;
+
+// ---------- Belege ----------
+function newBeleg(art, src) {
+  const t = S().texte, d = today();
+  const b = { id: uid(), art, status: 'entwurf', nummer: null, vorgang: null, datum: d, leistungsdatum: '', gueltigBis: art === 'angebot' ? addDays(d, num(t.angebotGueltigTage) || 14) : '', kundeId: null, adresse: null, positionen: [], gesamtrabatt: 0, einleitung: '', bezug: '', hinweise: t[art] || '', zahlung: art === 'storno' || art === 'spende' ? 'keine' : (t.zahlungStandard || 'sofort'), steuerhinweis: t.steuerhinweis, bezugId: null, erstellt: new Date().toISOString() };
+  if (src) {
+    Object.assign(b, { kundeId: src.kundeId, positionen: structuredClone(src.positionen), gesamtrabatt: src.gesamtrabatt, vorgang: src.vorgang, bezugId: src.id, steuerhinweis: src.steuerhinweis, zahlung: src.zahlung || b.zahlung });
+    if (src.art === 'angebot') b.bezug = `Bezug: Angebot ${src.nummer} vom ${dde(src.datum)}`;
+    if (src.art === 'auftrag') b.bezug = src.bezug ? src.bezug + `\nAuftragsbestätigung ${src.nummer} vom ${dde(src.datum)}` : `Bezug: Auftragsbestätigung ${src.nummer} vom ${dde(src.datum)}`;
+  }
+  DB.data.belege.push(b); return b;
+}
+const belegById = id => DB.data.belege.find(b => b.id === id);
+const ctx = () => ({ settings: S(), calc, num, addressLines, shortNr, kunde: b => kundeById(b.kundeId), zahlungText, zeigeBank });
+
+async function pdfBlob(b) { const doc = await KPDF.build(b, ctx()); return doc.output('blob'); }
+function pdfName(b) { return `${ART[b.art]} ${(b.nummer || 'Entwurf').replace(/[\\/:*?"<>|]/g, '-')}.pdf`; }
+function pdfPfad(b) { return [b.art === 'storno' ? 'Stornorechnungen' : ARTPL[b.art], b.datum.slice(0, 4), pdfName(b)]; }
+async function storePdf(b, blob) {
+  if (!FS.ok && FS.handle) { try { FS.ok = (await FS.handle.requestPermission({ mode: 'readwrite' })) === 'granted'; } catch { FS.ok = false; } if (FS.ok) { try { await folderSync(); } catch { } renderStorage(); } }
+  const wo = [];
+  if (FS.ok) { try { await writePath(pdfPfad(b), blob); wo.push(FS.handle.name + ' › ' + pdfPfad(b).join(' › ')); } catch (e) { toast('PDF konnte nicht im OneDrive-Ordner gespeichert werden: ' + e.message, true); } }
+  if (srvOk()) { try { wo.push(await srvPdf(b, blob)); } catch (e) { toast('PDF konnte nicht in Google Drive gespeichert werden: ' + e.message, true); } }
+  if (!wo.length) { toast('Achtung: Das PDF wurde weder in OneDrive noch in Google Drive abgelegt, nur heruntergeladen.', true); return false; }
+  b.pdfAbgelegt = wo.join(' und '); await kvSet('data', DB.data); return true;
+}
+function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+
+// ---------- Router ----------
+let CUR = null; // aktueller Beleg im Editor
+function route() {
+  if (/^#verbinden=/.test(location.hash)) { verbindenAusHash(); return; }
+  const h = location.hash.replace(/^#\/?/, '') || 'uebersicht';
+  const [view, arg] = h.split('/');
+  document.querySelectorAll('.side a').forEach(a => a.classList.toggle('on', a.dataset.nav === (view === 'belege' ? arg : view === 'beleg' ? (belegById(arg)?.art === 'storno' ? 'rechnung' : belegById(arg)?.art) : view)));
+  const app = $('#app');
+  if (view !== 'beleg') CUR = null;
+  if (view === 'belege') app.innerHTML = viewList(arg || 'rechnung');
+  else if (view === 'beleg') { CUR = belegById(arg); app.innerHTML = CUR ? viewEditor(CUR) : '<div class="empty">Beleg nicht gefunden.</div>'; }
+  else if (view === 'kunden') app.innerHTML = viewKunden();
+  else if (view === 'artikel') app.innerHTML = viewArtikel();
+  else if (view === 'einstellungen') { app.innerHTML = viewSettings(); setTimeout(qrZeigen, 0); }
+  else if (view === 'zahlungen') app.innerHTML = viewZahlungen();
+  else if (view === 'uebersicht') app.innerHTML = viewUebersicht();
+  else if (view === 'eingang') app.innerHTML = viewEingang();
+  else if (view === 'hinzu') app.innerHTML = viewHinzu();
+  else if (view === 'konto') app.innerHTML = viewKonto();
+  else if (view === 'suche') { app.innerHTML = viewSuche(); }
+  else if (view === 'zahlen') app.innerHTML = viewZahlen();
+  if (FS.supported && !FS.ok) app.insertAdjacentHTML('afterbegin', `<div class="banner" style="background:#f6dedb;border-color:#e3b3ad"><b>Achtung:</b> Daten und PDFs werden gerade <b>nicht</b> im OneDrive-Ordner gespeichert${FS.handle ? ` (Ordner „${esc(FS.handle.name)}“ ist nicht freigegeben)` : ''}.<button class="btn pri sm" data-act="${FS.handle ? 'folder' : 'folder-new'}">${FS.handle ? 'Ordner verbinden' : 'OneDrive-Ordner wählen'}</button></div>`);
+  if (!srvOk()) app.insertAdjacentHTML('afterbegin', `<div class="banner" data-syncbanner="1"><span><b>Abgleich Handy ↔ PC</b> ist auf diesem Gerät noch nicht eingerichtet.</span><a class="btn pri sm" href="#/einstellungen">Einrichten</a></div>`);
+  const side = $('.side'); if (side) { side.classList.remove('more-open'); const mb = $('.more-btn'); if (mb) mb.classList.toggle('on', !!side.querySelector('a.more-item.on')); }
+  window.scrollTo(0, 0);
+}
+window.addEventListener('hashchange', route);
+document.addEventListener('click', e => { const m = e.target.closest('[data-more]'); if (m) { e.preventDefault(); $('.side').classList.toggle('more-open'); } else if (!e.target.closest('.side')) $('.side')?.classList.remove('more-open'); });
+
+
+// ---------- Modal ----------
+let MODALCB = null;
+function modal(html, cb, wide) { const m = $('#modal'); m.innerHTML = `<div class="box ${wide ? 'wide' : ''}">${html}</div>`; m.hidden = false; MODALCB = cb; m.querySelector('input,select,textarea')?.focus(); }
+function closeModal() { const m = $('#modal'); m.hidden = true; m.innerHTML = ''; MODALCB = null; }
+$('#modal').addEventListener('click', async e => {
+  if (e.target.id === 'modal') return closeModal();
+  const a = e.target.closest('[data-m]')?.dataset.m; if (!a) return;
+  if (a === 'close') return closeModal();
+  if (MODALCB && (await MODALCB(a)) === true) closeModal();
+});
+
+// ---------- Combo-Suche (Kunde / Artikel) ----------
+function comboUpdate(input) {
+  const type = input.dataset.combo, q = norm(input.value);
+  const drop = $(type === 'kunde' ? '#kdrop' : '#adrop');
+  let items;
+  if (type === 'kunde') {
+    items = DB.data.kunden.filter(k => !q || norm([kundeName(k), k.ort, k.kundennr, k.nachname].join(' ')).includes(q)).slice(0, 12)
+      .map(k => `<div data-pick="${k.id}"><span>${esc(kundeName(k))}</span><span class="small muted">${esc(k.ort)}</span></div>`);
+    items.push(`<div data-pick="__new"><b>+ Neuen Kunden anlegen${q ? ': „' + esc(input.value) + '“' : ''}</b></div>`);
+  } else {
+    items = DB.data.artikel.filter(a => !q || norm([a.nr, a.name].join(' ')).includes(q)).slice(0, 12)
+      .map(a => `<div data-pick="${a.id}"><span>${esc(a.name)}</span><span class="small muted">${eur(a.vk)}</span></div>`);
+    if (q) items.push(`<div data-pick="__free"><span>Freie Position: <b>${esc(input.value)}</b></span></div>`);
+  }
+  drop.innerHTML = items.join(''); drop.hidden = !items.length;
+  drop.firstElementChild?.classList.add('act');
+}
+async function comboPick(type, id, text) {
+  if (type === 'kunde') {
+    if (id === '__new') return kundeForm(text ? { id: uid(), typ: 'firma', land: 'Deutschland', firma: text, rabatt: 0 } : null, k => { if (!DB.data.kunden.includes(k)) DB.data.kunden.push(k); setKunde(k); }, true);
+    setKunde(kundeById(id));
+  } else {
+    const a = id !== '__free' && DB.data.artikel.find(x => x.id === id);
+    CUR.positionen.push(a ? { artikelId: a.id, name: a.name, beschreibung: a.beschreibung || '', menge: 1, einheit: a.einheit, preis: CUR.art === 'spende' && num(a.ek) ? a.ek : a.vk, ek: a.ek, rabatt: a.rabatt || 0, steuer: a.steuer }
+      : { artikelId: null, name: text, beschreibung: '', menge: 1, einheit: 'Stk.', preis: 0, ek: 0, rabatt: 0, steuer: 19 });
+    await save(); route();
+    const rows = document.querySelectorAll('#positions .pos'); rows[rows.length - 1]?.querySelector('[data-p="menge"]')?.select();
+    $('#aq')?.focus();
+  }
+}
+async function setKunde(k) { CUR.kundeId = k.id; if (num(k.rabatt) && !num(CUR.gesamtrabatt)) CUR.gesamtrabatt = num(k.rabatt); await save(); route(); }

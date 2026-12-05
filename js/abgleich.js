@@ -1,0 +1,145 @@
+/* KUHTIQ Belege – Abgleich Handy ↔ PC über den eigenen Server (Server-Code liegt in server/server.gs). Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
+'use strict';
+// ---------- Abgleich Handy <-> PC (eigener Server per Google Apps Script, ohne Anmeldung) ----------
+let SRV = null;
+const SYNC = { state: 'aus', last: null, err: '', busy: null, timer: null };
+const srvOk = () => !!(SRV && SRV.url && SRV.key);
+const stripSaved = d => { const c = { ...d }; delete c.savedAt; return c; };
+const stj = o => JSON.stringify(o);
+function codeLesen(t) { t = String(t || '').trim(); const k = t.match(/^([A-Za-z0-9_-]{30,})\.([A-Za-z0-9]{20,})$/); if (k) return { url: 'https://script.google.com/macros/s/' + k[1] + '/exec', key: k[2] }; const m = t.match(/^(https:\/\/script\.google\.com\/[^\s#]+\/exec)#([A-Za-z0-9]{20,})$/); return m ? { url: m[1], key: m[2] } : null; }
+const codeVon = c => c.url + '#' + c.key;
+async function srv(cmd, data = {}) {
+  let r;
+  try { r = await fetch(SRV.url, { method: 'POST', body: JSON.stringify({ ...data, cmd, key: SRV.key }) }); } catch (e) { throw new Error(navigator.onLine === false ? 'Keine Internetverbindung' : 'Server nicht erreichbar'); }
+  let j; try { j = await r.json(); } catch { throw new Error('Server antwortet nicht richtig (Web-App für „Jeder“ freigegeben?)'); }
+  if (!j.ok && !j.konflikt) throw new Error(j.err || 'Unbekannter Serverfehler');
+  return j;
+}
+function mergeList(base, loc, rem) {
+  const B = new Map((base || []).map(x => [x.id, stj(x)])), R = new Map(rem.map(x => [x.id, x])), out = [], seen = new Set();
+  for (const l of loc) {
+    seen.add(l.id); const r = R.get(l.id), b = B.get(l.id);
+    if (r) out.push(stj(r) !== b && stj(l) === b ? r : l);
+    else if (b === undefined || stj(l) !== b) out.push(l);
+  }
+  for (const r of rem) if (!seen.has(r.id)) { const b = B.get(r.id); if (b === undefined || stj(r) !== b) out.push(r); }
+  return out;
+}
+function mergeData(base, loc, rem) {
+  const m = { ...loc };
+  for (const k of ['kunden', 'artikel', 'belege']) m[k] = mergeList(base && base[k], loc[k] || [], rem[k] || []);
+  const bs = (base && base.settings) || {}, ls = loc.settings || {}, rs = rem.settings || {};
+  m.settings = { ...ls };
+  for (const k of new Set([...Object.keys(ls), ...Object.keys(rs)])) if (k in rs && stj(rs[k]) !== stj(bs[k]) && stj(ls[k]) === stj(bs[k])) m.settings[k] = rs[k];
+  m.settings.nummern = JSON.parse(stj(m.settings.nummern || {}));
+  const z = (m.settings.nummern.zaehler ||= {});
+  for (const s of [ls, rs]) for (const [a, c] of Object.entries((s.nummern && s.nummern.zaehler) || {})) { const cur = z[a]; if (!cur || c.jahr > cur.jahr || (c.jahr === cur.jahr && c.naechste > cur.naechste)) z[a] = { ...c }; }
+  m.settings.kundennrNaechste = Math.max(num(ls.kundennrNaechste), num(rs.kundennrNaechste)) || ls.kundennrNaechste;
+  return m;
+}
+function syncNow() {
+  if (!srvOk()) { SYNC.state = 'aus'; renderSync(); return Promise.resolve(false); }
+  if (SYNC.busy) return SYNC.busy;
+  SYNC.busy = (async () => {
+    try {
+      SYNC.state = 'laeuft'; renderSync();
+      let merged, loc;
+      for (let versuch = 0; ; versuch++) {
+        loc = JSON.parse(stj(DB.data));
+        const g = await srv('get', { pfad: [DATAFILE] }), base = await kvGet('syncBase');
+        if (g.data) {
+          const rem = JSON.parse(g.data);
+          const re = num(rem.epoche), le = num(loc.epoche);
+          merged = migrate(re > le ? rem : le > re ? loc : (!base && !loc.belege.length) ? rem : mergeData(base, loc, rem));
+          if (stj(stripSaved(merged)) === stj(stripSaved(rem))) break;
+        } else merged = loc;
+        merged.savedAt = new Date().toISOString();
+        const p = await srv('put', { pfad: [DATAFILE], text: stj(merged), ver: g.ver });
+        if (!p.konflikt) break;
+        if (versuch >= 3) throw new Error('Daten wurden gleichzeitig geändert, bitte erneut abgleichen');
+      }
+      await kvSet('syncBase', JSON.parse(stj(merged)));
+      let nochmal = false;
+      if (stj(stripSaved(DB.data)) !== stj(stripSaved(loc))) { merged = mergeData(loc, DB.data, merged); nochmal = true; }
+      const changed = stj(stripSaved(merged)) !== stj(stripSaved(DB.data));
+      DB.data = merged; await kvSet('data', DB.data);
+      doppelteNummernWarnen();
+      if (changed && FS.ok) { try { await folderWrite(); } catch { } }
+      SYNC.state = 'ok'; SYNC.last = new Date(); SYNC.err = '';
+      if (nochmal) syncSoon();
+      if (changed) { if (CUR) CUR = belegById(CUR.id) || CUR; const ae = document.activeElement; if (!(ae && ae.matches && ae.matches('input,textarea,select')) && $('#modal').hidden) route(); }
+      return true;
+    } catch (e) { SYNC.state = 'fehler'; SYNC.err = e.message; return false; }
+    finally { SYNC.busy = null; renderSync(); }
+  })();
+  return SYNC.busy;
+}
+// Vergebene Nummer sofort zum Server schicken, damit das andere Gerät sie nicht noch einmal vergibt.
+async function nummerSofortAbgleichen() { if (srvOk()) { clearTimeout(SYNC.timer); if (SYNC.busy) await SYNC.busy; await syncNow(); } }
+function doppelteNummern() { const g = {}; for (const b of DB.data.belege) if (b.nummer) (g[b.nummer] ||= []).push(b); return Object.keys(g).filter(n => g[n].length > 1); }
+function doppelteNummernWarnen() { const d = doppelteNummern(); if (d.length) toast('Achtung: Nummer doppelt vergeben (' + d.join(', ') + '). Bitte einen der Belege stornieren und Kai/Claude Bescheid geben.', true); }
+function syncSoon() { clearTimeout(SYNC.timer); if (srvOk()) SYNC.timer = setTimeout(syncNow, 1500); }
+function syncText() { return !srvOk() ? '☁ Abgleich einrichten' : SYNC.state === 'ok' ? '☁ Abgeglichen ' + SYNC.last.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : SYNC.state === 'laeuft' ? '☁ Gleicht ab …' : SYNC.state === 'fehler' ? '☁ Offline – erneut' : '☁ Abgleich …'; }
+function renderSync() {
+  document.querySelectorAll('.sync').forEach(el => { el.innerHTML = `<button class="syncbtn ${srvOk() ? SYNC.state : 'aus'}" data-act="sync" title="${esc(SYNC.err || 'Handy und PC abgleichen')}">${syncText()}</button>`; });
+  if (srvOk()) document.querySelectorAll('[data-syncbanner]').forEach(e => e.remove());
+}
+async function srvPdf(b, blob) { await srv('pdf', { pfad: pdfPfad(b), b64: bytesB64(new Uint8Array(await blob.arrayBuffer())) }); return 'Google Drive › KUHTIQ Belege › ' + pdfPfad(b).join(' › '); }
+async function pdfsNachDrive() {
+  if (!srvOk()) return toast('Der Abgleich ist auf diesem Gerät noch nicht eingerichtet.', true);
+  let n = 0; toast('PDFs werden in Google Drive abgelegt …');
+  for (const b of DB.data.belege.filter(x => x.nummer)) { try { if (!(await srv('gibts', { pfad: pdfPfad(b) })).ja) { await srvPdf(b, await pdfBlob(b)); n++; } } catch (e) { return toast('Fehler bei ' + pdfName(b) + ': ' + e.message, true); } }
+  toast(n ? n + ' PDF(s) in Google Drive › KUHTIQ Belege abgelegt.' : 'Alle PDFs liegen schon in Google Drive.');
+}
+async function srvVerbinden(code) {
+  const c = codeLesen(code);
+  if (!c) return toast('Das ist kein gültiger Verbindungscode. Er sieht so aus: https://script.google.com/…/exec#Schlüssel', true);
+  const alt = SRV; SRV = c;
+  try { const j = await srv('ping'); await kvSet('server', c); toast('Verbunden mit Google Drive von ' + j.konto + '.'); route(); await syncNow(); }
+  catch (e) { SRV = alt; toast('Verbindung fehlgeschlagen: ' + e.message, true); }
+}
+async function verbindenAusHash() {
+  const vm = location.hash.match(/^#verbinden=(.+)$/); if (!vm) return;
+  history.replaceState(null, '', location.pathname + '#/einstellungen');
+  const c = codeLesen(decodeURIComponent(vm[1]));
+  if (!c) { toast('Der Verbindungslink ist ungültig.', true); return route(); }
+  if (!srvOk() || SRV.url !== c.url || SRV.key !== c.key) await kvSet('syncBase', null);
+  await srvVerbinden(codeVon(c));
+}
+function neuerSchluessel() { const a = new Uint8Array(24); crypto.getRandomValues(a); return Array.from(a, x => 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[x % 57]).join(''); }
+async function serverCode() { let k = await kvGet('serverKeyNeu'); if (!k) { k = neuerSchluessel(); await kvSet('serverKeyNeu', k); } const r = await fetch('server/server.gs', { cache: 'no-cache' }); if (!r.ok) throw new Error('Server-Code nicht ladbar (' + r.status + ')'); return (await r.text()).replace('__KEY__', k); }
+function geraeteLink() { const id = (SRV.url.match(/\/macros\/s\/([^/]+)\/exec$/) || [])[1]; return location.origin + location.pathname + '#verbinden=' + (id ? id + '.' + SRV.key : encodeURIComponent(codeVon(SRV))); }
+function qrZeigen() {
+  const el = $('#qr'); if (!el || !srvOk()) return;
+  const mal = () => { el.innerHTML = ''; try { new QRCode(el, { text: geraeteLink(), width: 200, height: 200, colorDark: '#000000', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.L }); } catch (e) { el.textContent = 'QR-Code konnte nicht erzeugt werden – bitte den Link nutzen.'; } };
+  if (window.QRCode) return mal();
+  const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js'; sc.onload = mal; document.head.appendChild(sc);
+}
+function syncSettingsHtml() {
+  if (srvOk()) return `<h2>Abgleich Handy ↔ PC</h2><div class="card">
+    <p style="margin-top:0"><span class="dot ok"></span>Dieses Gerät gleicht automatisch über Ihr Google Drive ab (Ordner <b>KUHTIQ Belege</b>) – nach jeder Änderung, beim Öffnen und jede Minute. Keine Anmeldung nötig. Abgeschlossene PDFs landen dort ebenfalls, sortiert nach Belegart › Jahr.</p>
+    <div class="sync" style="margin-bottom:10px"></div>
+    <button class="btn pri" data-act="sync">Jetzt abgleichen</button> <button class="btn" data-act="pdf-drive">Alle PDFs in Google Drive ablegen</button>
+    <h3 style="margin:18px 0 6px;font-size:15px">Weiteres Gerät verbinden</h3>
+    <p class="small muted" style="margin-top:0">QR-Code mit der Handy-Kamera scannen – oder den Link auf dem anderen Gerät öffnen. Den Link nur an eigene Geräte geben.</p>
+    <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center"><div id="qr" style="background:#fff;padding:8px;border-radius:8px"></div>
+    <div style="flex:1;min-width:220px"><input readonly value="${esc(geraeteLink())}" onclick="this.select()"><button class="btn" style="margin-top:8px" data-act="link-kopieren">Link kopieren</button>
+    <button class="btn danger" style="margin-top:8px" data-act="srv-trennen">Dieses Gerät trennen</button></div></div>
+  </div>`;
+  return `<h2>Abgleich Handy ↔ PC</h2><div class="card">
+    <p style="margin-top:0"><span class="dot"></span>Dieses Gerät gleicht noch nicht ab.</p>
+    <p><b>Schon eingerichtet?</b> Verbindungscode hier einfügen (oder auf dem PC unter Einstellungen den QR-Code scannen):</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><input id="srvcode" placeholder="https://script.google.com/macros/s/…/exec#…" style="flex:1;min-width:220px"><button class="btn pri" data-act="srv-verbinden">Verbinden</button></div>
+    <details style="margin-top:14px"><summary><b>Erstmalig einrichten (einmalig, ca. 5 Minuten am PC)</b></summary>
+    <ol style="padding-left:20px;line-height:1.6">
+      <li><a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com › Neues Projekt</a> öffnen (als ${esc(S().mail.absender || 'admin@kuhtiq.de')}).</li>
+      <li>Den gesamten Text im Editor löschen und diesen Server-Code einfügen: <button class="btn sm" data-act="gs-kopieren">Server-Code kopieren</button></li>
+      <li>Links bei „Dienste“ auf <b>+</b> › <b>Gmail API</b> › Hinzufügen (für Signatur und Absendername).</li>
+      <li>Speichern, dann oben rechts <b>Bereitstellen › Neue Bereitstellung</b> › Typ <b>Web-App</b>: „Ausführen als: Ich“, „Zugriff: Jeder“ › Bereitstellen › Zugriff autorisieren.</li>
+      <li>Die angezeigte <b>Web-App-URL</b> kopieren und hier einfügen: <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><input id="srvurl" placeholder="https://script.google.com/macros/s/…/exec" style="flex:1;min-width:220px"><button class="btn pri" data-act="srv-url">Verbinden</button></div></li>
+    </ol></details>
+  </div>`;
+}
+setInterval(() => { if (document.visibilityState === 'visible' && srvOk()) syncNow(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && srvOk()) syncNow(); });
+window.addEventListener('online', () => { if (srvOk()) syncNow(); });

@@ -145,7 +145,24 @@ def main():
         ok(sorted(handy.evaluate('DB.data.belege.filter(b => b.nummer).map(b => b.nummer)')) == sorted(alle), 'beide Geräte haben denselben Stand')
         ok(not pc.errors and not handy.errors, 'keine Skriptfehler ' + '; '.join(pc.errors + handy.errors))
 
-        print('6. Falscher Schlüssel wird abgelehnt')
+        print('6. Alle Reiter öffnen')
+        idx = open(os.path.join(ROOT, 'index.html'), encoding='utf-8').read()
+        for h in sorted(set(re.findall(r'href="(#/[^"]+)"', idx))) + ['#/beleg/' + pc.evaluate('(nr) => DB.data.belege.find(x => x.nummer === nr).id', n1)]:
+            vorher = len(pc.errors)
+            pc.evaluate('(h) => { location.hash = h; }', h)
+            pc.wait_for_timeout(250)
+            inhalt = pc.evaluate('document.querySelector("#view, main")?.innerText.trim().length || 0')
+            ok(len(pc.errors) == vorher and inhalt > 0, f'Reiter {h} ' + '; '.join(pc.errors[vorher:]))
+
+        print('7. Server-Code (server/server.gs)')
+        gs = pc.evaluate('serverCode()')
+        ok('__KEY__' not in gs and "const SCHLUESSEL = '" in gs, 'Schlüssel wird beim Einrichten eingesetzt')
+        ok(pc.evaluate('(c) => { try { new Function(c); return true; } catch (e) { return e.message; } }', gs) is True, 'server.gs ist gültiges JavaScript')
+        ok('${' not in gs and '`' not in gs, 'server.gs ohne Backticks/${ (Übertragung in den Editor)')
+        for f in re.findall(r'<script src="(js/[^"]+)"', idx):
+            ok(f in sw, f'{f} steht im Offline-Cache (sw.js)')
+
+        print('8. Falscher Schlüssel wird abgelehnt')
         msg = pc.evaluate('''async () => { const alt = SRV; SRV = { url: alt.url, key: 'falsch' }; try { await srv('ping'); return 'angenommen'; } catch (e) { return e.message; } finally { SRV = alt; } }''')
         ok('Schlüssel' in msg, f'Antwort: {msg}')
         browser.close()
