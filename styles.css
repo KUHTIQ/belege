@@ -391,3 +391,14 @@ html[data-theme="dunkel"] .banner.lock::before{background:linear-gradient(90deg,
 }
 html[data-theme="dunkel"] .modal .actions{background:var(--card-solid,var(--card))}
 html[data-theme="dunkel"] select option{background:var(--card-solid,var(--card));color:var(--text)}
+
+/* 1.25.5: Prüf-Fenster am PC – Formular scrollt innerhalb des Fensters (lief vorher unten über den Rand, Knöpfe waren unsichtbar); Hintergrund stärker abgedunkelt und unscharf */
+@media (min-width:721px){
+  .modal{backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+  html[data-theme="dunkel"] .modal{background:rgba(2,6,5,.82)}
+  .modal .box.wide > .einbox{flex:1;min-height:0}
+  .einbox > form{overflow-y:auto;min-height:0;padding-right:6px;align-content:start}
+  .einbox > .einprev{display:flex;flex-direction:column;min-height:0;gap:6px}
+  .einbox > .einprev iframe{flex:1;height:auto;min-height:0}
+  .modal .box.wide > .actions{flex-shrink:0;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+}

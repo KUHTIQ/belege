@@ -28,7 +28,7 @@ async function einVorladen() {
   for (const id of ids) { if (EIN_DATEIEN.has(id)) continue; try { await einDatei(id); } catch { } }
 }
 async function einLaden(sammeln) {
-  if (!srvOk() || EIN.laden) return;
+  if (!srvOk() || EIN.laden || EIN_OFFEN) return;
   EIN.laden = true; if (location.hash.startsWith('#/eingang')) route();
   try {
     const j = await srv(sammeln ? 'eingangSammeln' : 'eingang', sammeln && $('#einab')?.value ? { ab: $('#einab').value } : {});
@@ -49,7 +49,7 @@ function viewEingang() {
   const qn = norm(EINQ);
   const rows = l.filter(e => inTab(e, f) && (!qn || norm([e.lieferant, e.betreff, einRnr(e), e.dateiname, e.notiz, e.typ, fmt(e.betrag), dde(e.datum)].join(' ')).includes(qn))).sort((a, b) => (b.datum + b.erfasst).localeCompare(a.datum + a.erfasst));
   const sum = rows.filter(e => e.waehrung !== 'USD' && istBeleg(e)).reduce((s2, e) => s2 + num(e.betrag), 0);
-  const chip = e => (e.dublette && e.status === 'neu' ? '<span class="chip storniert">doppelt?</span> ' : '') + chip0(e);
+  const chip = e => e._speichert ? '<span class="chip">speichert …</span>' : (e.dublette && e.status === 'neu' ? '<span class="chip storniert">doppelt?</span> ' : '') + chip0(e);
   const chip0 = e => e.status === 'hochgeladen' ? `<span class="chip abgerechnet">${esc(e.typ)} · bei DATEV</span>` : e.status === 'geprueft' && !istBeleg(e) ? `<span class="chip">${EIN_ARTKURZ[einArt(e)]}</span>` : e.status === 'neu' && !istBeleg(e) ? `<span class="chip offen">prüfen · ${EIN_ARTKURZ[einArt(e)]}?</span>` : e.status === 'geprueft' ? `<span class="chip bezahlt">${esc(e.typ)} ${String(e.nr).padStart(3, '0')}</span>${einArt(e) === 'rechnung' && e.zahlung ? (e.zahlung.status === 'offen' ? ' <span class="chip offen">zu zahlen</span>' : e.zahlung.status === 'automatisch' ? ' <span class="chip">Lastschrift</span>' : ' <span class="chip bezahlt">bezahlt</span>') : ''}` : e.status === 'hochgeladen' ? `<span class="chip abgerechnet">bei DATEV</span>` : e.status === 'aussortiert' ? '<span class="chip storniert">aussortiert</span>' : '<span class="chip offen">prüfen</span>';
   return `<div class="bar"><h1 style="margin:0">Eingangsbelege</h1><span class="grow"></span><a class="btn" href="#/hinzu">+ Beleg hinzufügen</a><button class="btn pri" data-act="ein-sammeln" ${EIN.laden ? 'disabled' : ''}>${EIN.laden ? 'Lädt …' : 'Jetzt einsammeln'}</button></div>
   <div class="bar"><input class="search" placeholder="Suchen: Lieferant, Rechnungsnr., Betrag …" value="${esc(EINQ)}" data-f="einq"></div>
@@ -62,8 +62,10 @@ function viewEingang() {
 }
 async function einOeffnen(id) {
   const e = (EIN.liste || []).find(x => x.id === id); if (!e) return;
-  const vor = !e.typ && (EIN.liste || []).filter(x => x !== e && x.status === 'geprueft' && einMail(x) && einMail(x) === einMail(e)).sort((a, b) => String(b.geaendert).localeCompare(String(a.geaendert)))[0];
-  const typV = e.typ || (vor && vor.typ) || e.typVorschlag || '', liefV = vor && e.status === 'neu' ? vor.lieferant : e.lieferant;
+  // Vorschlag aus dem letzten Beleg desselben Absenders – nur bei echten Lieferanten-Adressen. Eigene Weiterleitungen (@kuhtiq.de) und Sammel-Absender haben viele Lieferanten.
+  const vorOk = m => m && !m.includes('@kuhtiq.') && !/@(gmail|googlemail|outlook|hotmail|gmx|web|t-online|yahoo|icloud)\./.test(m);
+  const vor = !e.typ && vorOk(einMail(e)) && (EIN.liste || []).filter(x => x !== e && x.status === 'geprueft' && einMail(x) === einMail(e)).sort((a, b) => String(b.geaendert).localeCompare(String(a.geaendert)))[0];
+  const typV = e.typ || (vor && vor.typ) || e.typVorschlag || '', liefV = e.lieferant;
   const typen = [...einTypen(), ...(e.typ && !einTypen().includes(e.typ) ? [e.typ] : [])], opt = typen.map(t => `<option ${t === typV ? 'selected' : ''}>${esc(t)}</option>`).join('');
   const ez = e.zahlung || { status: 'offen', faellig: '' };
   modal(`<div class="bar" style="margin-bottom:8px"><h2 style="margin:0">${esc(e.lieferant)} · ${dde(e.datum)}</h2><span class="grow"></span><button class="btn" data-m="close">Schließen</button></div>
@@ -98,16 +100,13 @@ async function einOeffnen(id) {
       const lab = String(fd.label || '').trim();
       if (lab !== einLabelFuer({ lieferant: fd.lieferant || e.lieferant })) { S().eingang = { ...(S().eingang || {}), labels: { ...((S().eingang || {}).labels || {}), [norm(fd.lieferant || e.lieferant)]: lab } }; save(); }
       const betrag = String(fd.betrag).trim() === '' ? null : num(fd.betrag);
-      try {
-        const j = await srv('eingangSetzen', { id: e.id, status: act === 'geprueft' && e.status === 'hochgeladen' && beleg ? 'hochgeladen' : act, typ: fd.typ, lieferant: fd.lieferant.trim() || e.lieferant, datum: fd.datum || e.datum, betrag, waehrung: fd.waehrung, notiz: fd.notiz, rnr: fd.rnr.trim(), art: fd.art, label: lab, zahlung: fd.art === 'rechnung' ? zahlAusForm(fd, e) : undefined });
-        EIN.liste = j.liste; if (j.fehlend) HZ.fehlend = j.fehlend; setTimeout(oneDriveSpiegeln, 300);
-        if (act === 'geprueft' && e.status !== 'hochgeladen' && FS.ok && EIN.blob) { try { await writePath(beleg ? ['Eingangsbelege', '2 Bereit für DATEV', j.eintrag.typ, j.eintrag.dateiname] : ['Eingangsbelege', '4 Info & Korrespondenz', j.eintrag.lieferant, j.eintrag.dateiname], EIN.blob); } catch { } }
-        einBadge(); route();
-        toast(act === 'geprueft' ? `Abgelegt${beleg ? '' : ' unter Info & Korrespondenz'} als „${j.eintrag.dateiname}“.` : act === 'aussortiert' ? 'Beleg aussortiert.' : 'Zurück in „Zu prüfen“.');
-        const naechster = act !== 'neu' && EIN.filter === 'neu' && EIN.liste.filter(x => x.status === 'neu').sort((a, b) => (b.datum + b.erfasst).localeCompare(a.datum + a.erfasst))[0];
-        if (naechster) { setTimeout(() => einOeffnen(naechster.id), 50); }
-        return true;
-      } catch (err) { toast('Speichern fehlgeschlagen: ' + err.message, true); return false; }
+      const daten = { id: e.id, status: act === 'geprueft' && e.status === 'hochgeladen' && beleg ? 'hochgeladen' : act, typ: fd.typ, lieferant: fd.lieferant.trim() || e.lieferant, datum: fd.datum || e.datum, betrag, waehrung: fd.waehrung, notiz: fd.notiz, rnr: fd.rnr.trim(), art: fd.art, label: lab, zahlung: fd.art === 'rechnung' ? zahlAusForm(fd, e) : undefined };
+      // Sofort in der App übernehmen, Server (Drive-Ablage, Gmail-Label) arbeitet im Hintergrund – der Google-Server braucht dafür oft 5–15 Sekunden.
+      einSpeichernHintergrund(e, daten, act === 'geprueft' && e.status !== 'hochgeladen' && FS.ok ? EIN.blob : null, beleg);
+      einBadge(); route();
+      const naechster = act !== 'neu' && EIN.filter === 'neu' && EIN.liste.filter(x => x.status === 'neu' && !x._speichert).sort((a, b) => (b.datum + b.erfasst).localeCompare(a.datum + a.erfasst))[0];
+      if (naechster) { setTimeout(() => einOeffnen(naechster.id), 50); }
+      return true;
     }, true);
   const artSel = $('#einf [name=art]'), typBox = $('#eintypbox');
   const artUmschalten = () => { typBox.hidden = !['rechnung', 'gutschrift'].includes(artSel.value); $('#einzahlbox').hidden = artSel.value !== 'rechnung'; };
@@ -122,6 +121,30 @@ async function einOeffnen(id) {
     el.innerHTML = /xml/.test(j.typ) ? `<div class="empty">E-Rechnung (XML) – Original wird unverändert aufbewahrt.</div><a class="btn sm" href="${url}" download="${esc(e.dateiname)}">XML herunterladen</a>` : /pdf/.test(j.typ) ? `<iframe src="${url}"></iframe><a class="btn sm" href="${url}" target="_blank" rel="noopener" style="margin-top:6px">PDF in neuem Fenster</a>` : `<img src="${url}" alt="Beleg" style="max-width:100%">`;
   } catch (err) { const el = $('#einprev'); if (el) el.innerHTML = `<div class="empty">Vorschau nicht möglich: ${esc(err.message)}</div>`; }
 }
+// Speichern im Hintergrund: Eintrag sofort lokal ändern, Aufrufe nacheinander an den Server (der arbeitet ohnehin einen nach dem anderen ab).
+let EIN_WARTE = Promise.resolve(), EIN_OFFEN = 0;
+function einSpeichernHintergrund(e, daten, blob, beleg) {
+  const vorher = { ...e };
+  ['lieferant', 'datum', 'betrag', 'waehrung', 'typ', 'notiz', 'rnr', 'art', 'label'].forEach(k => { if (daten[k] !== undefined) e[k] = daten[k]; });
+  if (daten.zahlung) e.zahlung = { ...(e.zahlung || {}), ...daten.zahlung };
+  e.status = daten.status; e._speichert = true; EIN_OFFEN++;
+  EIN_WARTE = EIN_WARTE.then(async () => {
+    try {
+      const j = await srv('eingangSetzen', daten);
+      const i = (EIN.liste || []).findIndex(x => x.id === e.id);
+      if (i >= 0) EIN.liste[i] = j.eintrag; if (j.fehlend) HZ.fehlend = j.fehlend;
+      if (--EIN_OFFEN === 0) EIN.liste = j.liste;
+      if (blob) { try { await writePath(beleg ? ['Eingangsbelege', '2 Bereit für DATEV', j.eintrag.typ, j.eintrag.dateiname] : ['Eingangsbelege', '4 Info & Korrespondenz', j.eintrag.lieferant, j.eintrag.dateiname], blob); } catch { } }
+      if (!EIN_OFFEN) setTimeout(oneDriveSpiegeln, 300);
+      toast(daten.status === 'geprueft' || daten.status === 'hochgeladen' ? `Gespeichert: „${j.eintrag.dateiname}“.` : daten.status === 'aussortiert' ? 'Beleg aussortiert.' : 'Zurück in „Zu prüfen“.');
+    } catch (err) {
+      EIN_OFFEN--; const i = (EIN.liste || []).findIndex(x => x.id === e.id); if (i >= 0) EIN.liste[i] = vorher;
+      toast(`Speichern fehlgeschlagen (${vorher.lieferant}): ${err.message} – bitte nochmal.`, true);
+    }
+    einBadge(); einNeuZeichnen();
+  });
+}
+function einNeuZeichnen() { if (!location.hash.startsWith('#/eingang') && !location.hash.startsWith('#/zahlen')) return; const ae = document.activeElement; if (!(ae && ae.matches && ae.matches('input,textarea,select')) && $('#modal').hidden) route(); }
 // ---------- Belege nachreichen & DATEV-Upload markieren ----------
 function einNachtragForm() {
   modal(`<h2>Beleg hinzufügen</h2>

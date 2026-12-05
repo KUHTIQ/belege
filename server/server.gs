@@ -25,7 +25,7 @@ function doPost(e) {
   const lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
     try { triggerPruefen(); } catch (x) { }
-    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 9 });
+    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 10 });
     if (r.cmd === 'fehlerprotokoll') { const f = datei([FEHLERDATEI]); return aus({ ok: true, text: f ? f.getBlob().getDataAsString('UTF-8') : '' }); }
     if (r.cmd === 'get') { const f = datei(r.pfad); return aus({ ok: true, data: f ? f.getBlob().getDataAsString('UTF-8') : null, ver: ver(r.pfad) }); }
     if (r.cmd === 'put') {
@@ -40,7 +40,7 @@ function doPost(e) {
     if (r.cmd === 'fehlend') return aus({ ok: true, liste: fehlendAendern(r) });
     if (r.cmd === 'eingangSammeln') { if (r.ab) PropertiesService.getScriptProperties().setProperty('ab', r.ab); const n = sammelnIntern(false) + nachtraegeOrdner(); return aus({ ok: true, neu: n, liste: vorschlaege(register()), ab: abDatum(), ignorieren: ignorierListe() }); }
     if (r.cmd === 'eingangDatei') { const e2 = register().find(x => x.id === r.id); if (!e2) throw new Error('Beleg nicht gefunden'); const b = DriveApp.getFileById(e2.datei).getBlob(); return aus({ ok: true, typ: b.getContentType(), b64: Utilities.base64Encode(b.getBytes()) }); }
-    if (r.cmd === 'eingangSetzen') return aus({ ok: true, eintrag: setzen(r), liste: vorschlaege(register()), fehlend: fehlendListe() });
+    if (r.cmd === 'eingangSetzen') return aus({ ok: true, eintrag: setzen(r), liste: vorschlaege(register()), fehlend: r.posten ? fehlendListe() : undefined });
     if (r.cmd === 'nachtrag') { const l = register(), b = Utilities.newBlob(Utilities.base64Decode(r.b64), r.typ || 'application/pdf', r.name || 'Beleg.pdf'); const x = nachtragAnlegen(b, l, r.bezahlt); registerSpeichern(l); return aus({ ok: true, doppelt: x.doppelt || null, eintrag: x.eintrag || null, liste: vorschlaege(l) }); }
     if (r.cmd === 'hochgeladen') return aus({ ok: true, anzahl: hochgeladen(r.ids || [], r.datum, r.zurueck), liste: vorschlaege(register()) });
     if (r.cmd === 'ignorieren') { if (r.liste) PropertiesService.getScriptProperties().setProperty('ignorieren', JSON.stringify(r.liste.map(x => String(x).toLowerCase().trim()).filter(Boolean))); return aus({ ok: true, ignorieren: ignorierListe() }); }
@@ -76,13 +76,20 @@ function ver(p, neu) {
   if (neu) P.setProperty(k, String(++v));
   return v;
 }
+// Ordner einmal je Aufruf suchen und merken (jeder Drive-Zugriff kostet Zeit).
+const ORDNER_MERK = {};
 function ordner(teile, anlegen) {
-  const root = DriveApp.getRootFolder(), it = root.getFoldersByName(ORDNER);
-  let d = it.hasNext() ? it.next() : (anlegen ? root.createFolder(ORDNER) : null);
+  const k0 = '\u0001';
+  let d = ORDNER_MERK[k0];
+  if (!d) { const root = DriveApp.getRootFolder(), it = root.getFoldersByName(ORDNER); d = it.hasNext() ? it.next() : (anlegen ? root.createFolder(ORDNER) : null); if (d) ORDNER_MERK[k0] = d; }
+  let k = k0;
   for (const t of teile) {
     if (!d) return null;
+    k += '/' + t;
+    if (ORDNER_MERK[k]) { d = ORDNER_MERK[k]; continue; }
     const i = d.getFoldersByName(t);
     d = i.hasNext() ? i.next() : (anlegen ? d.createFolder(t) : null);
+    if (d) ORDNER_MERK[k] = d;
   }
   return d;
 }
@@ -121,8 +128,9 @@ function abDatum() {
   const d = new Date(), q = Math.floor(d.getMonth() / 3) * 3;
   return Utilities.formatDate(new Date(d.getFullYear(), q, 1), 'Europe/Berlin', 'yyyy-MM-dd');
 }
-function register() { const f = datei([...EIN, 'register.json']); return f ? JSON.parse(f.getBlob().getDataAsString('UTF-8')) : []; }
-function registerSpeichern(l) { const t = JSON.stringify(l); schreiben([...EIN, 'register.json'], Utilities.newBlob(t, 'application/json', 'register.json'), t); }
+let REG_MERK = null; // Register einmal je Aufruf lesen
+function register() { if (REG_MERK) return JSON.parse(JSON.stringify(REG_MERK)); const f = datei([...EIN, 'register.json']); REG_MERK = f ? JSON.parse(f.getBlob().getDataAsString('UTF-8')) : []; return JSON.parse(JSON.stringify(REG_MERK)); }
+function registerSpeichern(l) { const t = JSON.stringify(l); schreiben([...EIN, 'register.json'], Utilities.newBlob(t, 'application/json', 'register.json'), t); REG_MERK = JSON.parse(t); }
 function sammeln() { const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return; try { sammelnIntern(true); nachtraegeOrdner(); analyseNachholen(8); md5Nachholen(null, 25); } catch (x) { fehlerMerken('Einsammeln', x); throw x; } finally { lock.releaseLock(); } }
 function sammelnIntern(melden) {
   const liste = register(), bekannt = new Set(liste.map(x => x.msg));
