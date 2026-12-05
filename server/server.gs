@@ -245,10 +245,17 @@ function lieferantenKorrigieren() {
   return aend;
 }
 function betragRaten(t) {
-  const re = /(gesamtbetrag|rechnungsbetrag|gesamtsumme|endbetrag|zu zahlen|amount paid|amount due|total|summe|gesamt|betrag)[^0-9\n€$]{0,25}(€|EUR|USD|US\$|\$)?\s*(-?[0-9]{1,3}(?:[.,\s'][0-9]{3})*[.,][0-9]{2})\s*(€|EUR|USD|\$)?/gi;
+  // Rang: Endbetrag schlägt Gesamt schlägt Summe/Betrag; Zwischensumme, Netto, Steuer zählen nie (sonst wurde z. B. der Nettobetrag übernommen).
+  const re = /([a-zäöüß]*)\s?(offener betrag|gesamtbetrag|rechnungsbetrag|gesamtsumme|endbetrag|zu zahlen|amount paid|amount due|total|summe|gesamt|betrag)[^0-9\n€$]{0,25}(€|EUR|USD|US\$|\$)?\s*(-?[0-9]{1,3}(?:[.,\s'][0-9]{3})*[.,][0-9]{2})\s*(€|EUR|USD|\$)?/gi;
+  const rang = w => /offener betrag|rechnungsbetrag|gesamtbetrag|endbetrag|zu zahlen|amount due|amount paid/i.test(w) ? 3 : /gesamtsumme|total|gesamt/i.test(w) ? 2 : 1;
   let m, best = null;
-  while ((m = re.exec(t))) { const zahl = zahlLesen(m[3]); if (zahl > 0 && (!best || /gesamt|total|zu zahlen|amount/i.test(m[1]))) best = { betrag: zahl, waehrung: /USD|\$/.test((m[2] || '') + (m[4] || '')) ? 'USD' : 'EUR' }; }
-  return best || { betrag: null, waehrung: 'EUR' };
+  while ((m = re.exec(t))) {
+    const vorn = (m[1] + m[2]).toLowerCase(), rest = m[0].toLowerCase();
+    if (/zwischen|netto|steuer|mwst|ust|vat|tax|subtotal|bezahlt/.test(vorn) || /netto|steuer|mwst|exkl|zzgl/.test(rest)) continue;
+    const zahl = zahlLesen(m[4]), r = rang(m[2]);
+    if (zahl > 0 && (!best || r >= best.rang)) best = { betrag: zahl, waehrung: /USD|\$/.test((m[3] || '') + (m[5] || '')) ? 'USD' : 'EUR', rang: r };
+  }
+  return best ? { betrag: best.betrag, waehrung: best.waehrung } : { betrag: null, waehrung: 'EUR' };
 }
 function zahlLesen(s) { s = s.replace(/[\s']/g, ''); if (/,\d{2}$/.test(s)) s = s.replace(/\./g, '').replace(',', '.'); else s = s.replace(/,/g, ''); return Math.round(parseFloat(s) * 100) / 100; }
 function sauber(s) { return String(s).replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim(); }
