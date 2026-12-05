@@ -3,7 +3,17 @@
 // ---------- Installation & Start ----------
 let INSTALL = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); INSTALL = e; });
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch(() => { });
+  // Neue App-Version angekommen → einmal neu laden, aber nie mitten in einer Eingabe (sonst beim nächsten Seitenwechsel)
+  if (navigator.serviceWorker.controller) {
+    let neu = false;
+    const neuLaden = () => { const ae = document.activeElement, tippt = ae && ae.matches && ae.matches('input,textarea,select'); if ($('#modal').hidden && !tippt) location.reload(); else neu = true; };
+    navigator.serviceWorker.addEventListener('controllerchange', neuLaden);
+    window.addEventListener('hashchange', () => { if (neu) neuLaden(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) navigator.serviceWorker.getRegistration().then(r => r && r.update()).catch(() => { }); });
+  }
+}
 
 (async function start() {
   try { DB.data = await kvGet('data'); } catch { }

@@ -17,13 +17,23 @@ const einArt = e => e.art || (/^E-Mail /.test(String(e.dateiname).replace(/^\S+ 
 const istBeleg = e => ['rechnung', 'gutschrift'].includes(einArt(e));
 const einLabelFuer = e => ((S().eingang || {}).labels || {})[norm(e.lieferant)] || '';
 const einBetrag = e => e.betrag === null || e.betrag === undefined || e.betrag === '' ? '–' : (e.waehrung === 'USD' ? '$ ' + fmt(e.betrag) : eur(e.betrag));
+// Dateien der Eingangsbelege einmal laden und merken (Vorschau öffnet dann sofort; Server ist langsam)
+const EIN_DATEIEN = new Map();
+function einDatei(id) {
+  if (!EIN_DATEIEN.has(id)) EIN_DATEIEN.set(id, srv('eingangDatei', { id }).catch(err => { EIN_DATEIEN.delete(id); throw err; }));
+  return EIN_DATEIEN.get(id);
+}
+async function einVorladen() {
+  const ids = (EIN.liste || []).filter(e => e.status === 'neu').slice(0, 15).map(e => e.id);
+  for (const id of ids) { if (EIN_DATEIEN.has(id)) continue; try { await einDatei(id); } catch { } }
+}
 async function einLaden(sammeln) {
   if (!srvOk() || EIN.laden) return;
   EIN.laden = true; if (location.hash.startsWith('#/eingang')) route();
   try {
     const j = await srv(sammeln ? 'eingangSammeln' : 'eingang', sammeln && $('#einab')?.value ? { ab: $('#einab').value } : {});
     EIN.liste = j.liste || []; EIN.ab = j.ab || ''; if (j.ignorieren) EIN.ignorieren = j.ignorieren; if (j.fehlend) HZ.fehlend = j.fehlend; EIN.err = ''; EIN.zeit = Date.now();
-    setTimeout(oneDriveSpiegeln, 300);
+    setTimeout(oneDriveSpiegeln, 300); setTimeout(einVorladen, 800);
     if (sammeln) toast(j.neu ? `${j.neu} neue${j.neu === 1 ? 'r Beleg' : ' Belege'} eingesammelt.` : 'Keine neuen Belege gefunden.');
   } catch (e) { EIN.err = /Unbekannter Befehl/.test(e.message) ? 'Der Server muss noch aktualisiert werden (neue Version bereitstellen).' : e.message; if (sammeln) toast(EIN.err, true); }
   EIN.laden = false; einBadge();
@@ -106,7 +116,7 @@ async function einOeffnen(id) {
   typSel.addEventListener('change', typHilfe); typHilfe();
   EIN.blob = null;
   try {
-    const j = await srv('eingangDatei', { id });
+    const j = await einDatei(id);
     const bytes = Uint8Array.from(atob(j.b64), c => c.charCodeAt(0)); EIN.blob = new Blob([bytes], { type: j.typ });
     const url = URL.createObjectURL(EIN.blob), el = $('#einprev'); if (!el) return;
     el.innerHTML = /xml/.test(j.typ) ? `<div class="empty">E-Rechnung (XML) – Original wird unverändert aufbewahrt.</div><a class="btn sm" href="${url}" download="${esc(e.dateiname)}">XML herunterladen</a>` : /pdf/.test(j.typ) ? `<iframe src="${url}"></iframe><a class="btn sm" href="${url}" target="_blank" rel="noopener" style="margin-top:6px">PDF in neuem Fenster</a>` : `<img src="${url}" alt="Beleg" style="max-width:100%">`;
@@ -351,7 +361,7 @@ async function oneDriveSpiegeln() {
       if (!key) { delete map[e.id]; geaendert = true; continue; }
       if (!(await odGibts(p))) {
         if (n >= 10) continue; // Rest beim nächsten Lauf
-        const j = await srv('eingangDatei', { id: e.id });
+        const j = await einDatei(e.id);
         await writePath(p, new Blob([Uint8Array.from(atob(j.b64), c => c.charCodeAt(0))], { type: j.typ })); n++;
       }
       map[e.id] = key; geaendert = true;
