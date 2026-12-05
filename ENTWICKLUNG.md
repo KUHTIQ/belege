@@ -26,5 +26,10 @@ Die `js/`-Dateien sind klassische Scripts (keine ES-Module) und teilen sich die 
 3. `python3 tests/regression.py` (braucht `pip install playwright` und `python3 -m playwright install chromium`).
 4. Server geändert → Server-Version in `ping` hochzählen; `server/server.gs` darf keine Backticks und kein `${` enthalten.
 
+## Design
+- Alle Farben sind CSS-Variablen oben in `styles.css` (keine festen Farbwerte in Regeln oder Scripts; Hinweisboxen über Klassen `banner err` / `banner warn`).
+- `:root` = helles Design. `html[data-theme="dunkel"]` = dunkles Theme, derzeit nur Vorschau über `?theme=dunkel` in der Adresse (wird nicht gespeichert).
+- Status immer als Text; im dunklen Theme zusätzlich Icon (`--st-*-ic`). PDFs sind vom Theme unabhängig.
+
 ## Sicherheit
 Öffentliches Repo: keine Schlüssel, Server-Adressen, Kundendaten, Beträge oder Kontodaten einchecken.
