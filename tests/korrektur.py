@@ -313,7 +313,7 @@ def main(einzeln=True):
         ok(page.evaluate("GsAttrappe.register().find(x => x.id === 'gk8x4-0').gmail") == 'ok', 'Register merkt „gmail: ok“')
         ok(page.evaluate('GsAttrappe.nachholen()') == 0, 'zweiter Lauf: nichts mehr zu tun')
 
-        print('K9. Einsammeln an admin@ (nur Rechnungs-Anhang) und private Absender (IONOS) wegräumen')
+        print('K9. Einsammeln im ganzen Konto (nur Rechnungs-Anhang, ab v15 auch Google Payments) und private Absender (IONOS) wegräumen')
         pdf = lambda n: {'typ': 'application/pdf', 'name': n}
         A = 'Kai <admin@kuhtiq.de>'
         page.evaluate('''() => {
@@ -328,16 +328,24 @@ def main(einzeln=True):
           GsAttrappe.mail('tk9g', [M('k9g', 'Lieferant <x@lief.example>', 'invoice@kuhtiq.de, admin@kuhtiq.de', 'Rechnung 5', [P('r5.pdf')])]);
           GsAttrappe.mail('tk9h', [M('k9h', 'IONOS <rechnung@ionos.de>', 'invoice@kuhtiq.de', 'Ihre IONOS Rechnung', [P('ionos.pdf')])], ['7. Invoice']);
           GsAttrappe.mail('tk9i', [M('k9i', 'IONOS <rechnung@ionos.de>', 'admin@kuhtiq.de', 'Ihre IONOS Rechnung alt', [P('ionos2.pdf')])], ['1. ADMIN', 'Wichtig']);
+          GsAttrappe.mail('tk9j', [M('k9j', 'Google <no-reply@accounts.google.com>', 'admin@kuhtiq.de', 'Sicherheitswarnung', [])]);
+          GsAttrappe.mail('tk9k', [M('k9k', 'Hotel <buchung@hotel.example>', 'kai@kuhtiq.de', 'Ihre Rechnung Zimmer 12', [P('Rechnung_12.pdf')])]);
+          GsAttrappe.mail('tk9l', [{ id: 'k9l', von: 'Kai <kai@kuhtiq.de>', an: 'admin@kuhtiq.de', betreff: 'WG: Rechnung 77', text: '---------- Weitergeleitete Nachricht ---------\\nVon: Druckerei <rechnung@druck.example>\\nBetreff: Rechnung 77', anhaenge: [P('Rechnung-77.pdf')], datum: '2026-12-03T10:00:00' }]);
+          GsAttrappe.mail('tk9m', [M('k9m', 'KUHTIQ Vertrieb <vertrieb@kuhtiq.de>', 'kunde@firma.example', 'Rechnung RE-2026-0042', [P('RE-2026-0042.pdf')])]);
+          GsAttrappe.mail('tk9n', [M('k9n', 'Google Payments <payments-noreply@google.com>', 'admin@kuhtiq.de', 'Google Workspace: Ihre Rechnung', [])]);
         }''')
         n = page.evaluate('GsAttrappe.sammeln()')
         reg = {x['msg']: x for x in page.evaluate('GsAttrappe.register()') if x['msg'].startswith('k9')}
         ok('k9a' in reg and reg['k9a']['postfach'] == 'admin@kuhtiq.de' and reg['k9a']['status'] == 'neu', f'admin@ mit Rechnungs-PDF eingesammelt ({sorted(reg)})')
         ok('k9f' in reg and len([x for x in page.evaluate('GsAttrappe.register()') if x['msg'] == 'k9f']) == 1, 'admin@: Stichwort im Dateinamen reicht, Bild nicht mitgenommen')
         ok('k9g' in reg and reg['k9g']['postfach'] == 'invoice@kuhtiq.de', 'an invoice@ und admin@: zählt als invoice@')
-        for m, was in [('k9b', 'ohne Rechnungs-Stichwort'), ('k9c', 'ohne Anhang'), ('k9d', 'Google-Absender'), ('k9e', 'eigene Adresse'), ('k9h', 'IONOS an invoice@'), ('k9i', 'IONOS an admin@')]:
-            ok(m not in reg, f'admin@/privat: {was} nicht eingesammelt')
-        ok(n == 3, f'genau 3 neue Belege ({n})')
-        ok(any('to:admin@kuhtiq.de' in q and 'has:attachment' in q for q in page.evaluate('GsAttrappe.ST.suchen')), 'Suche umfasst admin@ nur mit Anhang')
+        ok('k9d' in reg and reg['k9d']['postfach'] == 'admin@kuhtiq.de', 'v15: Google Payments mit Rechnungs-PDF wird eingesammelt')
+        ok('k9k' in reg, 'v15: Rechnung an andere Adresse im Konto (kai@/Bcc) wird eingesammelt')
+        ok('k9l' in reg and reg['k9l']['lieferant'] != 'Kai', f'v15: echte Weiterleitung (WG:) von eigener Adresse eingesammelt ({reg.get("k9l", {}).get("lieferant")})')
+        for m, was in [('k9b', 'ohne Rechnungs-Stichwort'), ('k9c', 'ohne Anhang'), ('k9e', 'eigene Adresse ohne Weiterleitung'), ('k9h', 'IONOS an invoice@'), ('k9i', 'IONOS an admin@'), ('k9j', 'Google-Kontomail ohne Anhang'), ('k9m', 'eigene ausgehende Rechnung'), ('k9n', 'Google ohne Anhang')]:
+            ok(m not in reg, f'Konto/privat: {was} nicht eingesammelt')
+        ok(n == 6, f'genau 6 neue Belege ({n})')
+        ok(any('has:attachment' in q and '-in:sent' in q and 'google.com' not in q for q in page.evaluate('GsAttrappe.ST.suchen')), 'Suche umfasst das ganze Konto nur mit Anhang, ohne Google-Ausschluss')
         p = page.evaluate('GsAttrappe.privat()')
         g9 = lambda t: page.evaluate('(t) => ({ l: GsAttrappe.labels(t), a: GsAttrappe.archiviert(t), r: GsAttrappe.gelesen(t) })', t)
         for t in ['tk9h', 'tk9i']:

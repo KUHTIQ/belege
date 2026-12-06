@@ -10,7 +10,7 @@ const POSTFACH_LABELS = ['7. Invoice', '3. Office', '3. Vertrieb', '3. Einkauf',
 // Ab v14: Mails direkt an admin@ nur mit Rechnungs-Anhang (PDF/XML + Stichwort in Betreff oder Dateiname); nie von eigenen Adressen oder Google/Systemen.
 const ADMIN_POSTFACH = 'admin';
 const RECHNUNG_RE = /rechnung|invoice|receipt|quittung|beleg|bill|gutschrift|zahlungsbeleg|your order/i;
-const SYSTEM_RE = /@(?:[a-z0-9-]+\.)*google\.com|mailer-daemon|postmaster@/i;
+const SYSTEM_RE = /mailer-daemon|postmaster@/i; // ab v15: Google-Absender (z. B. Google Payments) nicht mehr ausgeschlossen – Rechnungs-Anhang entscheidet
 // Ab v14: private (ignorierte) Absender in Gmail wegräumen: Stichwort → Label; Postfach-Labels ab, gelesen, archiviert. Nie in die App.
 // Andere Regeln: Skript-Eigenschaft 'gmail:privat' (JSON-Objekt).
 const PRIVAT_STD = { ionos: 'Privat/IONOS' };
@@ -24,7 +24,7 @@ const IGNORIEREN_STD = ['ionos'];
 const FEHLERDATEI = 'Fehlerprotokoll.txt';
 const MAILPROTOKOLL = 'Mailprotokoll.txt';
 const SICHERUNGEN = 'Sicherungen Server';
-const VERSION = 14;
+const VERSION = 15;
 const MAIL_TAGESLIMIT = 30;         // Versand von Rechnungen/Angeboten an Kunden je Tag
 const DATEV_TAGESLIMIT = 150;       // Versand an DATEV Upload Mail je Tag
 const DATEV_ABSENDER = 'vertrieb@' + DOMAIN;
@@ -244,8 +244,10 @@ function sammelnIntern(melden) {
   const liste = register(), bekannt = new Set(liste.map(x => x.msg));
   const kw = '{subject:rechnung subject:invoice subject:receipt subject:quittung subject:beleg subject:bill subject:gutschrift subject:zahlungsbeleg subject:"your order" filename:rechnung filename:invoice filename:receipt filename:quittung}';
   const an = POSTFAECHER.map(p => 'to:' + p + '@' + DOMAIN);
-  const q = 'after:' + abDatum().replace(/-/g, '/') + ' -in:trash -in:spam -in:chats (' + an[0] + ' OR ((' + an.slice(1).join(' OR ') + ') ' + kw + ' -from:' + DOMAIN + ') OR (to:' + ADMIN_POSTFACH + '@' + DOMAIN + ' has:attachment ' + kw + ' -from:' + DOMAIN + ' -from:google.com))';
-  const threads = GmailApp.search(q, 0, 100), neu = [], tz = 'Europe/Berlin';
+  // Ab v15: zusätzlich ALLE Mails im Konto (admin@, Aliase, Bcc, Weiterleitungen) mit Anhang + Rechnungs-Stichwort; Feinprüfung in postfachVon().
+  const q = 'after:' + abDatum().replace(/-/g, '/') + ' -in:trash -in:spam -in:chats (' + an[0] + ' OR ((' + an.slice(1).join(' OR ') + ') ' + kw + ' -from:' + DOMAIN + ') OR (has:attachment ' + kw + ' -in:sent))';
+  const threads = [], neu = [], tz = 'Europe/Berlin';
+  for (let s = 0; s < 500; s += 100) { const t = GmailApp.search(q, s, 100); threads.push(...t); if (t.length < 100) break; }
   const label = lbl('KUHTIQ Belege/Zu prüfen'), ign = ignorierListe();
   for (const th of threads) {
     let neuImThread = false;
@@ -285,12 +287,18 @@ function sammelnIntern(melden) {
   }
   return neu.length;
 }
-// Ab v14: Postfach der Mail bestimmen (invoice zuerst). admin@ nur, wenn kein anderes Postfach passt und ein Rechnungs-Anhang da ist.
+// Ab v14: Postfach der Mail bestimmen (invoice zuerst). Sonst (ab v15: jede Adresse im Konto) nur mit Rechnungs-Anhang → admin@.
 function postfachVon(m) {
   const anAdr = (m.getTo() + ',' + m.getCc()).toLowerCase(), von = String(m.getFrom() || '').toLowerCase();
   const pf = POSTFAECHER.find(p => anAdr.includes(p + '@' + DOMAIN));
   if (pf) return (pf !== POSTFAECHER[0] && von.includes('@' + DOMAIN)) ? null : pf;
-  if (!anAdr.includes(ADMIN_POSTFACH + '@' + DOMAIN) || von.includes('@' + DOMAIN) || SYSTEM_RE.test(von)) return null;
+  // Ab v15: jede andere Mail im Konto (nicht nur an admin@). Eigene Adressen nur als echte Weiterleitung (WG:/Fwd: mit fremdem Originalabsender),
+  // nie von admin@ oder den Postfach-Adressen selbst (= eigene ausgehende Mails).
+  if (SYSTEM_RE.test(von)) return null;
+  if (von.includes('@' + DOMAIN)) {
+    if (POSTFAECHER.concat([ADMIN_POSTFACH]).some(p => von.includes(p + '@' + DOMAIN))) return null;
+    if (!/^\s*(wg|fwd?|fw|aw:\s*wg)\s*:/i.test(m.getSubject()) || !lieferantWeitergeleitet(m.getPlainBody())) return null;
+  }
   const pdfXml = m.getAttachments({ includeInlineImages: false }).filter(a => /pdf|xml/i.test(a.getContentType()) || /\.(pdf|xml)$/i.test(a.getName()));
   if (!pdfXml.length) return null;
   return (RECHNUNG_RE.test(m.getSubject()) || pdfXml.some(a => RECHNUNG_RE.test(a.getName()))) ? ADMIN_POSTFACH : null;
