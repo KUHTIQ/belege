@@ -8,10 +8,12 @@ const stripSaved = d => { const c = { ...d }; delete c.savedAt; return c; };
 const stj = o => JSON.stringify(o);
 function codeLesen(t) { t = String(t || '').trim(); const vl = t.match(/#verbinden=(.+)$/); if (vl) { try { t = decodeURIComponent(vl[1]).trim(); } catch { return null; } } const k = t.match(/^([A-Za-z0-9_-]{30,})\.([A-Za-z0-9]{20,})$/); if (k) return { url: 'https://script.google.com/macros/s/' + k[1] + '/exec', key: k[2] }; const m = t.match(/^(https:\/\/script\.google\.com\/[^\s#]+\/exec)#([A-Za-z0-9]{20,})$/); return m ? { url: m[1], key: m[2] } : null; }
 const codeVon = c => c.url + '#' + c.key;
-async function srv(cmd, data = {}, ziel = SRV) {
+async function srv(cmd, data = {}, ziel = SRV, versuch = 0) {
   let r;
   try { r = await fetch(ziel.url, { method: 'POST', body: JSON.stringify({ ...data, cmd, key: ziel.key }) }); } catch (e) { throw new Error(navigator.onLine === false ? 'Keine Internetverbindung' : 'Server nicht erreichbar'); }
   let j; try { j = await r.json(); } catch { throw new Error('Server antwortet nicht richtig (Web-App für „Jeder“ freigegeben?)'); }
+  // Ab 1.29.2: Server beschäftigt (Sperre belegt) → bis zu zweimal selbst wiederholen, statt die Änderung zu verlieren.
+  if (!j.ok && j.beschaeftigt && versuch < 2) { await new Promise(res => setTimeout(res, 3000)); return srv(cmd, data, ziel, versuch + 1); }
   if (!j.ok && !j.konflikt) throw new Error(j.err || 'Unbekannter Serverfehler');
   return j;
 }
@@ -50,22 +52,29 @@ function syncNow() {
         if (g.data) { DB.data = migrate(JSON.parse(g.data)); if (CUR) CUR = belegById(CUR.id) || CUR; route(); }
         SYNC.state = 'fehler'; SYNC.err = 'Gerätespeicher nicht lesbar – Server-Daten angezeigt, Änderungen werden nicht gespeichert. Bitte App neu öffnen.'; return false;
       }
-      let merged, loc;
+      let merged, loc, endVer;
+      // Ab 1.29.2: Nichts geändert (hier und auf dem Server)? Dann nur die Versionsnummer fragen statt jede Minute alle Daten zu laden.
+      const sv = await kvGet('syncVer');
       for (let versuch = 0; ; versuch++) {
         loc = JSON.parse(stj(DB.data));
-        const g = await srv('get', { pfad: [DATAFILE] }), base = await kvGet('syncBase');
+        const base = await kvGet('syncBase');
+        const unveraendert = versuch === 0 && typeof sv === 'number' && base && Date.now() - (SYNC.vollAm || 0) < 10 * 60000 && stj(stripSaved(loc)) === stj(stripSaved(base)); // spätestens alle 10 Min. doch alles laden
+        const g = await srv('get', unveraendert ? { pfad: [DATAFILE], nurWennNeuer: sv } : { pfad: [DATAFILE] });
+        if (!g.gleich) SYNC.vollAm = Date.now();
+        if (g.gleich) { SYNC.state = 'ok'; SYNC.last = new Date(); SYNC.err = ''; kennzahlenMelden(); return true; }
         if (g.data) {
           const rem = JSON.parse(g.data);
           const re = num(rem.epoche), le = num(loc.epoche);
           merged = migrate(re > le ? rem : le > re ? loc : (!base && !loc.belege.length) ? rem : mergeData(base, loc, rem));
-          if (stj(stripSaved(merged)) === stj(stripSaved(rem))) break;
+          if (stj(stripSaved(merged)) === stj(stripSaved(rem))) { endVer = g.ver; break; }
         } else merged = loc;
         merged.savedAt = new Date().toISOString();
         const p = await srv('put', { pfad: [DATAFILE], text: stj(merged), ver: g.ver });
-        if (!p.konflikt) break;
+        if (!p.konflikt) { endVer = p.ver; break; }
         if (versuch >= 3) throw new Error('Daten wurden gleichzeitig geändert, bitte erneut abgleichen');
       }
       await kvSet('syncBase', JSON.parse(stj(merged)));
+      await kvSet('syncVer', typeof endVer === 'number' ? endVer : null);
       let nochmal = false;
       if (stj(stripSaved(DB.data)) !== stj(stripSaved(loc))) { merged = mergeData(loc, DB.data, merged); nochmal = true; }
       const changed = stj(stripSaved(merged)) !== stj(stripSaved(DB.data));
@@ -123,7 +132,7 @@ async function verbindenWeiter() {
   if (srvOk() && SRV.url === c.url && SRV.key === c.key) { toast('Dieses Gerät ist schon mit diesem Server verbunden.'); return route(); }
   if (srvOk() && !confirm('Dieses Gerät ist schon mit einem Server verbunden.\n\nWirklich auf den Server aus diesem Link umstellen? Nur bestätigen, wenn du den Link selbst unter Einstellungen › Abgleich erzeugt hast – ein fremder Link könnte deine Daten zu einem anderen Konto schicken.')) { toast('Verbindungslink nicht übernommen – bisherige Verbindung bleibt.'); return route(); }
   const altBase = await kvGet('syncBase').catch(() => null);
-  await kvSet('syncBase', null);
+  await kvSet('syncBase', null); await kvSet('syncVer', null).catch(() => { });
   await srvVerbinden(codeVon(c));
   if (!srvOk() || SRV.url !== c.url || SRV.key !== c.key) await kvSet('syncBase', altBase).catch(() => { }); // abgebrochen/fehlgeschlagen → alter Stand bleibt
 }

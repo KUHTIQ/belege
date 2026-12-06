@@ -32,7 +32,7 @@ function datevImEingang() { if (!DATEV.geladen) datevLaden().then(neu => { if (n
 function datevBannerHtml() {
   if (!datevAktiv()) return `<div class="banner">Nach dem Hochladen zu DATEV Unternehmen online: Belege anhaken und <button class="btn sm pri" data-act="ein-hoch">Als hochgeladen markieren</button> <button class="btn sm" data-act="ein-alle">alle an/aus</button><br><span class="small muted">Sie wandern dann nach „3 Hochgeladen › Jahr › Quartal › Belegtyp“.</span></div>`;
   // Ab Server v19: erfolgreich gesendet = erledigt, der Beleg liegt danach unter „Bei DATEV“ (Entscheidung Kai 06.12.).
-  if (SV.version >= 19) return `<div class="banner"><span>Belege anhaken und <button class="btn sm pri" data-act="datev-senden">An DATEV senden</button> <button class="btn sm" data-act="ein-alle">alle an/aus</button> – je Beleg eine Mail an die Upload-Mail-Adresse des Belegtyps; danach liegen sie unter „Bei DATEV“.<br><span class="small muted">Kommt etwas nicht an, schickt DATEV eine Fehler-Mail. Belege mit „von Hand zu DATEV“ (XML/Bilder) selbst in DATEV hochladen und dann <button class="btn sm" data-act="ein-hoch">Als hochgeladen markieren</button></span></span></div>`;
+  if (SV.version >= 19) return `<div class="banner"><span>Belege anhaken (oben links alle auf einmal – oder gar keinen, dann gehen alle) und <button class="btn sm pri" data-act="datev-senden">An DATEV senden</button> <button class="btn sm" data-act="ein-alle">alle an/aus</button> – je Beleg eine Mail an die Upload-Mail-Adresse des Belegtyps; danach liegen sie unter „Bei DATEV“.<br><span class="small muted">Kommt etwas nicht an, schickt DATEV eine Fehler-Mail. Belege mit „von Hand zu DATEV“ (XML/Bilder) selbst in DATEV hochladen und dann <button class="btn sm" data-act="ein-hoch">Als hochgeladen markieren</button></span></span></div>`;
   return `<div class="banner"><span>Belege anhaken und <button class="btn sm pri" data-act="datev-senden">An DATEV senden</button> – je Beleg eine Mail an die Upload-Mail-Adresse des Belegtyps. Sind sie in DATEV Unternehmen online angekommen: anhaken und <button class="btn sm" data-act="ein-hoch">Als übernommen markieren</button> <button class="btn sm" data-act="ein-alle">alle an/aus</button><br><span class="small muted">„gesendet“ heißt noch nicht übernommen – erst „Als übernommen markieren“ legt sie nach „3 Hochgeladen“.</span></span></div>`;
 }
 function datevChip(e) {
@@ -44,8 +44,10 @@ function datevChip(e) {
   return f && f.aktion === 'Fehler' ? ` <span class="chip storniert" title="${esc(f.text || '')}">DATEV-Fehler</span>` : '';
 }
 async function datevSendenKnopf() {
-  const l = (EIN.liste || []).filter(x => EINAUSW.has(x.id) && x.status === 'geprueft' && istBeleg(x));
-  if (!l.length) return toast('Bitte zuerst Belege anhaken.', true);
+  // Ab 1.29.2: nichts angehakt = alle aus „Bereit für DATEV“ anbieten.
+  const bereit = (EIN.liste || []).filter(x => x.status === 'geprueft' && istBeleg(x) && !x._speichert);
+  let l = bereit.filter(x => EINAUSW.has(x.id));
+  if (!l.length) { if (!bereit.length) return toast('Keine Belege unter „Bereit für DATEV“.', true); l = bereit; }
   const ohne = l.filter(x => !DATEV.adressen[x.typ]), schon = l.filter(x => x.datev && x.datev.status === 'versendet');
   let erneut = false;
   if (schon.length) erneut = confirm(`${schon.length} der angehakten Belege wurde${schon.length === 1 ? '' : 'n'} schon an DATEV gesendet.\n\nOK = trotzdem noch einmal senden, Abbrechen = diese auslassen.`);
@@ -54,11 +56,18 @@ async function datevSendenKnopf() {
   if (!ids.length && hand.length) return toast('Diese Belege bitte von Hand in DATEV hochladen (Upload Mail nimmt nur PDF/TIF).', true);
   if (!ids.length) return toast(ohne.length ? 'Für diese Belegtypen ist noch keine DATEV-Adresse eingetragen (Einstellungen › DATEV Upload Mail).' : 'Nichts zu senden.', true);
   if (!confirm(`${ids.length} Beleg${ids.length === 1 ? '' : 'e'} an DATEV senden?${ohne.length ? `\n\n${ohne.length} ohne DATEV-Adresse für ihren Belegtyp werden ausgelassen.` : ''}${hand.length ? `\n\n${hand.length} müssen von Hand hochgeladen werden (kein PDF/TIF) und werden ausgelassen.` : ''}`)) return;
-  toast('Wird an DATEV gesendet …');
+  // Ab 1.29.2 in Paketen zu 5: Fortschritt sichtbar, Liste wird zwischendurch aktualisiert.
+  const erg = []; let fehler = null;
+  for (let i = 0; i < ids.length; i += 5) {
+    toast(`Wird an DATEV gesendet … ${Math.min(i + 5, ids.length)} von ${ids.length}`);
+    try { const j = await srv('datevSenden', { ids: ids.slice(i, i + 5), erneut }); erg.push(...j.ergebnis); einListeUebernehmen(j.liste); route(); if (j.ergebnis.some(x => /Tageslimit/.test(x.err || ''))) break; }
+    catch (err) { fehler = err; break; }
+  }
+  EINAUSW = new Set(); route();
+  if (fehler && !erg.length) return toast('Senden an DATEV fehlgeschlagen: ' + fehler.message, true);
   try {
-    const j = await srv('datevSenden', { ids, erneut });
-    EIN.liste = j.liste; EINAUSW = new Set(); route();
-    const gut = j.ergebnis.filter(x => x.ok).length, schlecht = j.ergebnis.filter(x => !x.ok);
+    const gut = erg.filter(x => x.ok).length, schlecht = erg.filter(x => !x.ok);
+    if (fehler) schlecht.push({ err: 'abgebrochen: ' + fehler.message });
     if (gut) setTimeout(oneDriveSpiegeln, 300);
     toast(`${gut} an DATEV gesendet` + (gut && SV.version >= 19 ? ' – liegen jetzt unter „Bei DATEV“.' : '.') + (schlecht.length ? ` ${schlecht.length} nicht: ${[...new Set(schlecht.map(x => x.err))].join('; ')}` : ''), !!schlecht.length);
   } catch (err) { toast('Senden an DATEV fehlgeschlagen: ' + err.message, true); }

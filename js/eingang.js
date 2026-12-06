@@ -27,11 +27,23 @@ async function einVorladen() {
   const ids = (EIN.liste || []).filter(e => e.status === 'neu').slice(0, 15).map(e => e.id);
   for (const id of ids) { if (EIN_DATEIEN.has(id)) continue; try { await einDatei(id); } catch { } }
 }
+// Ab 1.29.2: Zähler für lokale Änderungen. Kommt eine Liste vom Server, die VOR einer Änderung angefragt wurde, wird sie verworfen
+// (sonst zeigte die App z. B. kurz den alten Betrag oder einen schon an DATEV gesendeten Beleg wieder unter „Bereit für DATEV“).
+let EIN_GEN = 0;
 async function einLaden(sammeln) {
   if (!srvOk() || EIN.laden || EIN_OFFEN) return;
   EIN.laden = true; if (location.hash.startsWith('#/eingang')) route();
   try {
-    const j = await srv(sammeln ? 'eingangSammeln' : 'eingang', sammeln && $('#einab')?.value ? { ab: $('#einab').value } : {});
+    let j, neu = 0;
+    for (let v = 0; ; v++) {
+      const gen = EIN_GEN;
+      j = await srv(sammeln && !v ? 'eingangSammeln' : 'eingang', sammeln && !v && $('#einab')?.value ? { ab: $('#einab').value } : {});
+      if (!v) neu = j.neu || 0;
+      if (gen === EIN_GEN && !EIN_OFFEN) break;
+      // Liste ist älter als eine Änderung in der App: noch speichernd → später nochmal; sonst gleich frisch holen.
+      if (EIN_OFFEN || v >= 2) { EIN.laden = false; setTimeout(() => einLaden(), 2000); if (sammeln) toast(neu ? `${neu} neue${neu === 1 ? 'r Beleg' : ' Belege'} eingesammelt.` : 'Keine neuen Belege gefunden.'); return; }
+    }
+    j.neu = neu;
     EIN.liste = j.liste || []; EIN.ab = j.ab || ''; if (j.ignorieren) EIN.ignorieren = j.ignorieren; if (j.fehlend) HZ.fehlend = j.fehlend; EIN.err = ''; EIN.zeit = Date.now();
     setTimeout(oneDriveSpiegeln, 300); setTimeout(einVorladen, 800);
     if (sammeln) toast(j.neu ? `${j.neu} neue${j.neu === 1 ? 'r Beleg' : ' Belege'} eingesammelt.` : 'Keine neuen Belege gefunden.');
@@ -55,7 +67,7 @@ function viewEingang() {
   <div class="bar"><input class="search" placeholder="Suchen: Lieferant, Rechnungsnr., Betrag …" value="${esc(EINQ)}" data-f="einq"></div>
   <div class="tabs" style="margin-bottom:14px">${[['neu', 'Zu prüfen'], ['geprueft', 'Bereit für DATEV'], ['hochgeladen', 'Bei DATEV'], ['info', 'Info & Verlauf'], ['eigen', 'Selbst ablegen'], ['aussortiert', 'Aussortiert'], ['alle', 'Alle']].map(([k, t]) => `<a href="#/eingang" data-act="ein-filter" data-f="${k}" class="${f === k ? 'on' : ''}">${t}${k !== 'alle' ? ` (${cnt(k)})` : ''}</a>`).join('')}</div>
   ${EIN.err ? `<div class="banner err">${esc(EIN.err)}</div>` : ''}
-  ${!EIN.liste ? `<div class="empty">${EIN.laden ? 'Belege werden geladen …' : 'Noch nichts geladen.'}</div>` : rows.length ? `${f === 'geprueft' ? (datevImEingang(), datevBannerHtml()) : ''}<table class="list"><thead><tr>${f === 'geprueft' ? '<th></th>' : ''}<th>Datum</th><th>Lieferant</th><th class="hide-m">Betreff</th><th class="hide-m">Postfach</th><th class="r">Betrag</th><th>Status</th></tr></thead><tbody>
+  ${!EIN.liste ? `<div class="empty">${EIN.laden ? 'Belege werden geladen …' : 'Noch nichts geladen.'}</div>` : rows.length ? `${f === 'geprueft' ? (datevImEingang(), datevBannerHtml()) : ''}<table class="list"><thead><tr>${f === 'geprueft' ? `<th style="width:28px"><input type="checkbox" data-act="ein-alle-haken" title="alle an/aus" aria-label="alle Belege anhaken" ${rows.length && rows.every(e => EINAUSW.has(e.id)) ? 'checked' : ''}></th>` : ''}<th>Datum</th><th>Lieferant</th><th class="hide-m">Betreff</th><th class="hide-m">Postfach</th><th class="r">Betrag</th><th>Status</th></tr></thead><tbody>
   ${rows.map(e => `<tr data-ein="${esc(e.id)}">${f === 'geprueft' ? `<td style="width:28px"><input type="checkbox" data-act="ein-ausw" data-id="${esc(e.id)}" ${EINAUSW.has(e.id) ? 'checked' : ''}></td>` : ''}<td class="mono">${dde(e.datum)}</td><td>${esc(e.lieferant)}</td><td class="hide-m small">${esc(e.betreff)}</td><td class="hide-m small muted">${esc(String(e.postfach).split('@')[0])}</td><td class="r mono">${einBetrag(e)}</td><td>${chip(e)}</td></tr>`).join('')}
   </tbody></table><p class="small muted">Summe der angezeigten Belege in Euro: <b>${eur(sum)}</b></p>` : `<div class="empty">${f === 'neu' ? 'Keine neuen Belege – alles geprüft.' : 'Keine Belege in dieser Ansicht.'}</div>`}
   <p class="small muted">Eingesammelt werden Rechnungen an invoice@, office@, vertrieb@ und einkauf@ (an admin@ nur Mails mit Rechnungs-PDF/-XML) seit ${EIN.ab ? dde(EIN.ab) : '–'} – automatisch alle 15 Minuten. Bei neuen Belegen kommt eine Benachrichtigung per Mail. Rechnungen aus Portalen (z. B. Alibaba) einfach an invoice@kuhtiq.de weiterleiten. Belege, die nicht per Mail kamen (Foto, PDF vom PC), im Reiter „Belege“ hinzufügen – doppelte erkennt die App.</p>`;
@@ -142,10 +154,13 @@ async function einEigenMoeglich() {
 }
 // Ab 1.29.1 auch für den Reiter „Belege“: opt.od = Datei für die OneDrive-Ablage (alle Ordner), opt.leise = keine Erfolgsmeldung.
 function einSpeichernHintergrund(e, daten, blob, beleg, opt = {}) {
+  // Ab 1.29.2: immer den aktuellen Eintrag der Liste ändern – war das Fenster offen, während die Liste neu geladen wurde, zeigt e auf einen alten Stand
+  // (dann blieb die Änderung, z. B. ein korrigierter Betrag, in der Liste unsichtbar bzw. der Beleg tauchte wieder unter „Zu prüfen“ auf).
+  e = (EIN.liste || []).find(x => x.id === e.id) || e;
   const vorher = { ...e };
   ['lieferant', 'datum', 'betrag', 'waehrung', 'typ', 'notiz', 'rnr', 'art', 'label'].forEach(k => { if (daten[k] !== undefined) e[k] = daten[k]; });
   if (daten.zahlung) e.zahlung = { ...(e.zahlung || {}), ...daten.zahlung };
-  e.status = daten.status; e._speichert = true; EIN_OFFEN++;
+  e.status = daten.status; e._speichert = true; EIN_OFFEN++; EIN_GEN++;
   if (e.status !== 'hochgeladen') e.hochgeladenAm = '';
   const altPosten = e.posten || '';
   if (['neu', 'aussortiert', 'eigen'].includes(e.status) || !['rechnung', 'gutschrift'].includes(einArt(e))) e.posten = ''; else if (daten.posten !== undefined) e.posten = daten.posten;
@@ -157,10 +172,10 @@ function einSpeichernHintergrund(e, daten, blob, beleg, opt = {}) {
   });
   EIN_WARTE = EIN_WARTE.then(async () => {
     try {
-      const j = await srv('eingangSetzen', daten);
+      const j = await srv('eingangSetzen', { ...daten, knapp: true });
       const i = (EIN.liste || []).findIndex(x => x.id === e.id);
       if (i >= 0) EIN.liste[i] = j.eintrag; if (j.fehlend) HZ.fehlend = j.fehlend;
-      if (--EIN_OFFEN === 0) EIN.liste = j.liste;
+      EIN_GEN++; if (--EIN_OFFEN === 0) einNachSpeichern(j);
       if (opt.od && FS.ok) await odAblegen(j.eintrag, opt.od);
       if (blob) { try { await writePath(beleg ? ['Eingangsbelege', '2 Bereit für DATEV', j.eintrag.typ, j.eintrag.dateiname] : ['Eingangsbelege', '4 Info & Korrespondenz', j.eintrag.lieferant, j.eintrag.dateiname], blob); } catch { } }
       if (!EIN_OFFEN) setTimeout(oneDriveSpiegeln, 300);
@@ -172,21 +187,25 @@ function einSpeichernHintergrund(e, daten, blob, beleg, opt = {}) {
     einBadge(); einNeuZeichnen();
   });
 }
+// Warteschlange leer: Liste vom Server übernehmen, falls er sie mitschickt (alter Server). Ab v20 (knapp) ändert der Server beim Speichern
+// nur diesen einen Beleg – den hat die App schon aus j.eintrag; die ganze Liste kommt beim nächsten normalen Laden.
+function einNachSpeichern(j) { if (j && Array.isArray(j.liste)) EIN.liste = j.liste; }
 // Liste vom Server übernehmen, aber Einträge, die gerade im Hintergrund gespeichert werden, so lassen wie in der App.
 function einListeUebernehmen(l) {
   if (!Array.isArray(l)) return;
   const lokal = new Map((EIN.liste || []).filter(x => x._speichert).map(x => [x.id, x]));
-  EIN.liste = lokal.size ? l.map(x => lokal.get(x.id) || x) : l;
+  EIN.liste = lokal.size ? l.map(x => lokal.get(x.id) || x) : l; EIN_GEN++;
 }
 // Zahlung sofort lokal ändern, Server im Hintergrund (ab 1.29.1).
 function einZahlungHintergrund(e, daten, meldung) {
+  e = (EIN.liste || []).find(x => x.id === e.id) || e;
   const vorher = { ...e, zahlung: e.zahlung ? { ...e.zahlung } : e.zahlung };
-  e.zahlung = { ...(e.zahlung || {}), ...daten.zahlung }; e._speichert = true; EIN_OFFEN++;
+  e.zahlung = { ...(e.zahlung || {}), ...daten.zahlung }; e._speichert = true; EIN_OFFEN++; EIN_GEN++;
   EIN_WARTE = EIN_WARTE.then(async () => {
     try {
-      const j = await srv('zahlungSetzen', daten);
+      const j = await srv('zahlungSetzen', { ...daten, knapp: true });
       const i = (EIN.liste || []).findIndex(x => x.id === e.id); if (i >= 0) EIN.liste[i] = j.eintrag;
-      if (--EIN_OFFEN === 0 && j.liste) EIN.liste = j.liste;
+      EIN_GEN++; if (--EIN_OFFEN === 0) einNachSpeichern(j);
       if (meldung) toast(meldung);
     } catch (err) {
       EIN_OFFEN--; const i = (EIN.liste || []).findIndex(x => x.id === e.id); if (i >= 0) EIN.liste[i] = vorher;
@@ -224,7 +243,7 @@ async function einHochgeladen() {
   const ids = [...EINAUSW].filter(id => (EIN.liste || []).some(x => x.id === id && x.status === 'geprueft'));
   if (!ids.length) return toast('Bitte zuerst Belege anhaken.', true);
   if (!confirm(`${ids.length} Beleg${ids.length === 1 ? '' : 'e'} als „zu DATEV hochgeladen“ markieren?`)) return;
-  try { const j = await srv('hochgeladen', { ids, datum: today() }); EIN.liste = j.liste; EINAUSW = new Set(); route(); toast(`${j.anzahl} Beleg${j.anzahl === 1 ? '' : 'e'} unter „Bei DATEV“ abgelegt.`); setTimeout(oneDriveSpiegeln, 300); }
+  try { const j = await srv('hochgeladen', { ids, datum: today() }); einListeUebernehmen(j.liste); EINAUSW = new Set(); route(); toast(`${j.anzahl} Beleg${j.anzahl === 1 ? '' : 'e'} unter „Bei DATEV“ abgelegt.`); setTimeout(oneDriveSpiegeln, 300); }
   catch (err) { toast('Fehlgeschlagen: ' + err.message, true); }
 }
 // ---------- Reiter „Belege“: Belege hinzufügen, fragen, ablegen (ab 1.20.0) ----------

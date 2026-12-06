@@ -90,6 +90,57 @@ def main():
         sz = next(x for x in roh(page, {**k, 'cmd': 'eingang'})['liste'] if x['id'] == zid)
         ok(sz['zahlung']['status'] == 'bezahlt' and sz['zahlung']['protokoll'][-1]['aktion'] == 'bezahlt', 'Zahlung mit Protokoll auf dem Server')
 
+        print('F6. Alte Server-Liste überschreibt keine neue Änderung (1.29.2)')
+        r = page.evaluate('''async (id) => {
+          const alt = srv; let gib; const warte = new Promise(r => gib = r);
+          srv = async (cmd, d) => { if (cmd === 'eingang') { const j = await alt(cmd, d); await warte; j.liste = j.liste.map(x => x.id === id ? { ...x, betrag: 1 } : x); return j; } return alt(cmd, d); };
+          const lauf = einLaden();
+          const e = EIN.liste.find(x => x.id === id);
+          einSpeichernHintergrund(e, { id, status: e.status, typ: e.typ, lieferant: e.lieferant, datum: e.datum, betrag: 77.7, art: 'rechnung' }, null, true, { leise: true });
+          gib(); await lauf; await EIN_WARTE; srv = alt;
+          return EIN.liste.find(x => x.id === id).betrag; }''', eid)
+        ok(r == 77.7, f'neuer Betrag bleibt stehen ({r})')
+        ok(next(x for x in roh(page, {**k, 'cmd': 'eingang'})['liste'] if x['id'] == eid)['betrag'] == 77.7, 'neuer Betrag auf dem Server')
+        ok(page.evaluate('() => num("1.250") === 1250 && num("1.250,50") === 1250.5 && num("12.5") === 12.5 && num("-12,50") === -12.5'), 'Betragsfeld: „1.250“ = 1250, „12.5“ = 12,5')
+
+        print('F7. DATEV: Haken für alle')
+        page.evaluate('''() => { EIN.filter = 'geprueft'; location.hash = '#/eingang'; route(); }''')
+        page.wait_for_selector('[data-act="ein-alle-haken"]')
+        page.click('[data-act="ein-alle-haken"]')
+        r = page.evaluate('''() => [EINAUSW.size, EIN.liste.filter(x => x.status === 'geprueft' && istBeleg(x)).length, document.querySelector('[data-act="ein-alle-haken"]').checked]''')
+        ok(r[0] == r[1] and r[0] > 0 and r[2], f'Kopf-Haken hakt alle an ({r[0]} von {r[1]})')
+        page.click('[data-act="ein-alle-haken"]')
+        ok(page.evaluate('() => EINAUSW.size') == 0, 'nochmal klicken = alle aus')
+
+        print('F8. Abgleich: ohne Änderung nur Versionsnummer (1.29.2)')
+        r = page.evaluate('''async () => { const alt = srv, log = []; srv = async (cmd, d) => { const j = await alt(cmd, d); log.push(cmd + (d.nurWennNeuer !== undefined ? ':frage' : '') + (j.gleich ? ':gleich' : '')); return j; };
+          await syncNow(); await syncNow(); DB.data.kunden.push({ id: uid(), typ: 'firma', firma: 'Neu GmbH' }); await syncNow(); await syncNow(); srv = alt; return log.filter(x => x.startsWith('get') || x === 'put'); }''')
+        ok(r[r.index('put') + 1] == 'get:frage:gleich', f'zweiter Abgleich lädt keine Daten ({r})')
+        ok('put' in r[2:] and r[-1] == 'get:frage:gleich', 'Änderung wird hochgeladen, danach wieder nur Versionsnummer')
+
+        print('F9. Betrag aus der Rechnung lesen (Server v20)')
+        import subprocess
+        out = subprocess.run(['node', os.path.join(os.path.dirname(__file__), 'betrag.js')], capture_output=True, text=True)
+        ok(out.returncode == 0, 'Beispielrechnungen: ' + (out.stdout.strip().splitlines() or ['?'])[-1] + (out.stderr[:200] if out.returncode else ''))
+
+        print('F10. Server beschäftigt: App wiederholt selbst (1.29.2)')
+        r = page.evaluate('''async () => { const f0 = window.fetch; let n = 0;
+          window.fetch = async (u, o) => { if (JSON.parse(o.body).cmd === 'fehlend' && n++ === 0) return new Response(JSON.stringify({ ok: false, beschaeftigt: true, err: 'beschäftigt' })); return f0(u, o); };
+          try { const j = await srv('fehlend', {}); return [n, Array.isArray(j.liste)]; } finally { window.fetch = f0; } }''')
+        ok(r == [2, True], f'nach „beschäftigt“ automatisch nochmal gefragt ({r})')
+        ok('tryLock(90000)' in open(os.path.join(os.path.dirname(__file__), '..', 'server', 'server.gs'), encoding='utf-8').read(), 'Server wartet bis 90 s und antwortet dann lesbar')
+
+        print('F11. Betrag ändern, während die Liste im Hintergrund neu geladen wurde (1.29.2)')
+        page.evaluate('''(id) => { closeModal(); location.hash = '#/eingang'; EIN.filter = 'geprueft'; route(); einOeffnen(id); }''', eid)
+        page.wait_for_selector('#einf [name=betrag]')
+        page.evaluate('() => { EIN.liste = JSON.parse(JSON.stringify(EIN.liste)); }')  # wie ein einLaden() bei offenem Fenster
+        page.fill('#einf [name=betrag]', '88,40')
+        page.click('#modal [data-m="geprueft"]')
+        ok(page.evaluate('(id) => EIN.liste.find(x => x.id === id).betrag', eid) == 88.4, 'neuer Betrag sofort in der Liste')
+        page.evaluate('() => EIN_WARTE')
+        ok(next(x for x in roh(page, {**k, 'cmd': 'eingang'})['liste'] if x['id'] == eid)['betrag'] == 88.4, 'neuer Betrag auf dem Server')
+        ok(page.evaluate('(id) => EIN.liste.find(x => x.id === id).betrag', eid) == 88.4 and '88,40' in page.evaluate('() => $("#app").textContent'), 'Liste zeigt den neuen Betrag')
+
         print('F5. Server v20: Lesen ohne Sperre, Schreiben mit')
         ok(roh(page, {**k, 'cmd': 'ping'})['version'] >= 20, 'Server meldet v20')
         ok(roh(page, {'key': 'falsch' * 4, 'cmd': 'fehlend'}).get('ok') is False, 'Lesen ohne Schlüssel weiter abgelehnt')

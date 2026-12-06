@@ -1,7 +1,7 @@
 /* KUHTIQ Operator – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 /* KUHTIQ Operator – Kern: Hilfen, Datenmodell, Speicher, Rechnen, Kunden, Nummern, Belege, Router, Modal, Combo-Suche. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
-const APPVERSION = '1.29.1';
+const APPVERSION = '1.29.2';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -12,7 +12,7 @@ const csvZelle = v => { let t = String(v ?? ''); if (/^[=+\-@\t\r]/.test(t) && !
 const sicherTyp = (typ, name) => { const t = String(typ || '').toLowerCase(), n = String(name || '').toLowerCase(); if (/^application\/pdf\b/.test(t) || (!t && /\.pdf$/.test(n))) return 'application/pdf'; const m = t.match(/^image\/(png|jpeg|jpg|gif|webp|heic|heif)\b/); if (m) return 'image/' + (m[1] === 'jpg' ? 'jpeg' : m[1]); if (/^(application|text)\/xml\b/.test(t) || (!t && /\.xml$/.test(n))) return 'application/xml'; return 'application/octet-stream'; };
 const ibanOk = v => { const s = String(v || '').replace(/\s/g, '').toUpperCase(); if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(s)) return false; const r = (s.slice(4) + s.slice(0, 4)).replace(/[A-Z]/g, c => c.charCodeAt(0) - 55); let m = 0; for (const ch of r) m = (m * 10 + +ch) % 97; return m === 1; };
 const r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
-const num = v => { if (typeof v === 'number') return isFinite(v) ? v : 0; let s = String(v ?? '').trim().replace(/[\s€%]/g, ''); if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.'); const n = parseFloat(s); return isFinite(n) ? n : 0; };
+const num = v => { if (typeof v === 'number') return isFinite(v) ? v : 0; let s = String(v ?? '').trim().replace(/[\s€%]/g, ''); if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.'); else if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, ''); /* ab 1.29.1: „1.250“ = 1250 */ const n = parseFloat(s); return isFinite(n) ? n : 0; };
 const fmt = (n, max = 2) => num(n).toLocaleString('de-DE', { minimumFractionDigits: Math.min(2, max), maximumFractionDigits: max });
 const eur = n => KPDF.money(num(n));
 const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };

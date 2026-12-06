@@ -63,7 +63,7 @@ function doPost(e) {
   try {
     if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: VERSION });
     if (r.cmd === 'fehlerprotokoll') { const f = datei([FEHLERDATEI]); return aus({ ok: true, text: f ? f.getBlob().getDataAsString('UTF-8') : '' }); }
-    if (r.cmd === 'get') { pfadPruefen(r.pfad, 'daten'); const f = datei(r.pfad); return aus({ ok: true, data: f ? f.getBlob().getDataAsString('UTF-8') : null, ver: ver(r.pfad) }); }
+    if (r.cmd === 'get') { pfadPruefen(r.pfad, 'daten'); if (r.nurWennNeuer !== undefined && ver(r.pfad) === r.nurWennNeuer) return aus({ ok: true, gleich: true, ver: r.nurWennNeuer }); const f = datei(r.pfad); return aus({ ok: true, data: f ? f.getBlob().getDataAsString('UTF-8') : null, ver: ver(r.pfad) }); }
     if (r.cmd === 'gibts') { pfadPruefen(r.pfad, 'pdf'); return aus({ ok: true, ja: !!datei(r.pfad) }); }
     if (r.cmd === 'eingang') return aus({ ok: true, liste: vorschlaege(register()), ab: abDatum(), ignorieren: ignorierListe(), fehlend: fehlendListe() });
     if (r.cmd === 'fehlend' && !r.neu && !r.setzen && !r.loeschen) return aus({ ok: true, liste: fehlendListe() });
@@ -71,7 +71,10 @@ function doPost(e) {
     fehlerMerken('Befehl ' + r.cmd, x);
     return aus({ ok: false, err: String((x && x.message) || x) });
   }
-  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  // Ab v20: bis 90 s warten (DATEV-Versand/Einsammeln halten die Sperre manchmal länger als 30 s) und dann eine lesbare Antwort statt eines Abbruchs –
+  // vorher endete der Aufruf nach 30 s mit einem Google-Fehler und die Änderung (z. B. ein korrigierter Betrag) ging verloren.
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(90000)) { fehlerMerken('Befehl ' + r.cmd, 'Server beschäftigt (Sperre nach 90 s nicht frei)', true); return aus({ ok: false, beschaeftigt: true, err: 'Server ist gerade beschäftigt – bitte gleich nochmal.' }); }
   try {
     try { triggerPruefen(); } catch (x) { }
     if (r.cmd === 'put') {
@@ -88,11 +91,12 @@ function doPost(e) {
     if (r.cmd === 'fehlend') return aus({ ok: true, liste: fehlendAendern(r) });
     if (r.cmd === 'eingangSammeln') { if (r.ab) PropertiesService.getScriptProperties().setProperty('ab', r.ab); const n = sammelnIntern(false) + nachtraegeOrdner(); return aus({ ok: true, neu: n, liste: vorschlaege(register()), ab: abDatum(), ignorieren: ignorierListe() }); }
     if (r.cmd === 'eingangDatei') { const e2 = register().find(x => x.id === r.id); if (!e2) throw new Error('Beleg nicht gefunden'); const b = DriveApp.getFileById(e2.datei).getBlob(); return aus({ ok: true, typ: b.getContentType(), b64: Utilities.base64Encode(b.getBytes()) }); }
-    if (r.cmd === 'eingangSetzen') { const e2 = setzen(r); return aus({ ok: true, eintrag: e2, liste: vorschlaege(register()), fehlend: r.posten || r.postenGeaendert ? fehlendListe() : undefined }); }
+    // Ab v20: mit knapp:true ohne die ganze Liste (die App holt sie danach einmal ohne Sperre) – spart je Klick die Übertragung aller Belege.
+    if (r.cmd === 'eingangSetzen') { const e2 = setzen(r); return aus({ ok: true, eintrag: e2, liste: r.knapp ? undefined : vorschlaege(register()), fehlend: r.posten || r.postenGeaendert ? fehlendListe() : undefined }); }
     if (r.cmd === 'nachtrag') { const l = register(), b = Utilities.newBlob(Utilities.base64Decode(String(r.b64 || '')), dateiTyp(r.typ, r.name), sauber(r.name || 'Beleg.pdf').slice(0, 150) || 'Beleg.pdf'); const x = nachtragAnlegen(b, l, r.bezahlt); registerSpeichern(l); return aus({ ok: true, doppelt: x.doppelt || null, eintrag: x.eintrag || null, liste: vorschlaege(l) }); }
     if (r.cmd === 'hochgeladen') return aus({ ok: true, anzahl: hochgeladen(r.ids || [], r.datum, r.zurueck), liste: vorschlaege(register()) });
     if (r.cmd === 'ignorieren') { if (r.liste) PropertiesService.getScriptProperties().setProperty('ignorieren', JSON.stringify(r.liste.map(x => String(x).toLowerCase().trim()).filter(Boolean))); return aus({ ok: true, ignorieren: ignorierListe() }); }
-    if (r.cmd === 'zahlungSetzen') return aus({ ok: true, eintrag: zahlungSetzen(r), liste: register() });
+    if (r.cmd === 'zahlungSetzen') return aus({ ok: true, eintrag: zahlungSetzen(r), liste: r.knapp ? undefined : register() });
     if (r.cmd === 'eingangAnalyse') { const l = register(), e2 = l.find(x => x.id === r.id); if (!e2) throw new Error('Beleg nicht gefunden'); analysieren(e2, true); registerSpeichern(l); return aus({ ok: true, eintrag: e2, liste: l }); }
     if (r.cmd === 'zahlEinstellungen') { const P = PropertiesService.getScriptProperties(); if (r.zahltag !== undefined) P.setProperty('zahltag', String(r.zahltag)); if (r.kalender !== undefined) P.setProperty('kalender', r.kalender ? '1' : '0'); if (r.zahlmail !== undefined) P.setProperty('zahlmail', r.zahlmail ? '1' : '0'); if (r.jetzt) taeglich(); return aus({ ok: true, zahltag: zahltag() }); }
     if (r.cmd === 'lieferantenKorrigieren') return aus({ ok: true, geaendert: lieferantenKorrigieren(), liste: register() });
@@ -179,10 +183,12 @@ function tagesSicherung(p) {
 }
 // Protokoll aller Mails, die der Server verschickt (ohne Inhalt): Kunde, DATEV, Wochenmail.
 function mailProtokoll(zeile) {
+  // Ab v20 auch mehrere Zeilen auf einmal (DATEV-Versand schreibt die Datei nur einmal statt je Beleg).
   try {
+    const zeilen = [].concat(zeile).filter(Boolean); if (!zeilen.length) return;
     const zeit = Utilities.formatDate(new Date(), 'Europe/Berlin', 'yyyy-MM-dd HH:mm:ss');
     const f = datei([MAILPROTOKOLL]), alt = f ? f.getBlob().getDataAsString('UTF-8').split('\n').filter(String) : [];
-    alt.push(zeit + ' | ' + String(zeile).replace(/\s+/g, ' ').slice(0, 400));
+    zeilen.forEach(z => alt.push(zeit + ' | ' + String(z).replace(/\s+/g, ' ').slice(0, 400)));
     const neu = alt.slice(-1000).join('\n') + '\n';
     if (f) f.setContent(neu); else ordner([], true).createFile(MAILPROTOKOLL, neu, 'text/plain');
   } catch (x) { }
@@ -268,7 +274,8 @@ function abDatum() {
 let REG_MERK = null; // Register einmal je Aufruf lesen
 function register() { if (REG_MERK) return JSON.parse(JSON.stringify(REG_MERK)); const f = datei([...EIN, 'register.json']); REG_MERK = f ? JSON.parse(f.getBlob().getDataAsString('UTF-8')) : []; return JSON.parse(JSON.stringify(REG_MERK)); }
 function registerSpeichern(l) { const t = JSON.stringify(l); schreiben([...EIN, 'register.json'], Utilities.newBlob(t, 'application/json', 'register.json'), t); REG_MERK = JSON.parse(t); }
-function sammeln() { const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return; try { sammelnIntern(true); try { gmailNachholen(15); } catch (x) { fehlerMerken('Gmail nachholen', x, true); } try { privatAufraeumen(30); } catch (x) { fehlerMerken('Privat aufräumen', x, true); } nachtraegeOrdner(); analyseNachholen(8); md5Nachholen(null, 25); } catch (x) { fehlerMerken('Einsammeln', x); throw x; } finally { lock.releaseLock(); } }
+function sammeln() { const lock = LockService.getScriptLock(), T0 = Date.now(); if (!lock.tryLock(60000)) return; try { // ab v20: Nachzügler-Arbeit nur, solange der Lauf kurz ist (die App wartet sonst auf die Sperre)
+   sammelnIntern(true); try { gmailNachholen(15); } catch (x) { fehlerMerken('Gmail nachholen', x, true); } try { privatAufraeumen(30); } catch (x) { fehlerMerken('Privat aufräumen', x, true); } nachtraegeOrdner(); if (Date.now() - T0 < 20000) analyseNachholen(4); if (Date.now() - T0 < 25000) md5Nachholen(null, 25); } catch (x) { fehlerMerken('Einsammeln', x); throw x; } finally { lock.releaseLock(); } }
 function sammelnIntern(melden) {
   const liste = register(), bekannt = new Set(liste.map(x => x.msg));
   const kw = '{subject:rechnung subject:invoice subject:receipt subject:quittung subject:beleg subject:bill subject:gutschrift subject:zahlungsbeleg subject:"your order" filename:rechnung filename:invoice filename:receipt filename:quittung}';
@@ -438,15 +445,19 @@ function lieferantenKorrigieren() {
   return aend;
 }
 function betragRaten(t) {
-  // Rang: Endbetrag schlägt Gesamt schlägt Summe/Betrag; Zwischensumme, Netto, Steuer zählen nie (sonst wurde z. B. der Nettobetrag übernommen).
-  const re = /([a-zäöüß]*)\s?(offener betrag|gesamtbetrag|rechnungsbetrag|gesamtsumme|endbetrag|zu zahlen|amount paid|amount due|total|summe|gesamt|betrag)[^0-9\n€$]{0,25}(€|EUR|USD|US\$|\$)?\s*(-?[0-9]{1,3}(?:[.,\s'][0-9]{3})*[.,][0-9]{2})\s*(€|EUR|USD|\$)?/gi;
-  const rang = w => /offener betrag|rechnungsbetrag|gesamtbetrag|endbetrag|zu zahlen|amount due|amount paid/i.test(w) ? 3 : /gesamtsumme|total|gesamt/i.test(w) ? 2 : 1;
+  // Ab v20: Zahl darf auch in der nächsten Zeile stehen (OCR trennt Tabellenzellen); „inkl. MwSt“ zählt (nur netto/zzgl./Steuerzeilen nicht);
+  // bei gleichem Rang gewinnt der größere Betrag (Endbetrag ist meist der größte).
+  const re = /([a-zäöüß]*)[ \t]?(offener betrag|gesamtbetrag|rechnungsbetrag|rechnungssumme|bruttobetrag|gesamtsumme|endbetrag|endsumme|zahlbetrag|zu zahlen|amount paid|amount due|balance due|grand total|total amount|invoice total|total|summe|gesamt|brutto|betrag)([^0-9€$]{0,40}?)(€|EUR|USD|US\$|\$)?[ \t]*(-?[0-9]{1,3}(?:[.,\s'][0-9]{3})*[.,][0-9]{2})(?![0-9])[ \t]*(€|EUR|USD|\$)?/gi;
+  const rang = w => /offener betrag|rechnungsbetrag|rechnungssumme|gesamtbetrag|bruttobetrag|endbetrag|endsumme|zahlbetrag|zu zahlen|amount due|amount paid|balance due|grand total|total amount|invoice total/i.test(w) ? 3 : /gesamtsumme|total|gesamt|brutto/i.test(w) ? 2 : 1;
   let m, best = null;
   while ((m = re.exec(t))) {
-    const vorn = (m[1] + m[2]).toLowerCase(), rest = m[0].toLowerCase();
-    if (/zwischen|netto|steuer|mwst|ust|vat|tax|subtotal|bezahlt/.test(vorn) || /netto|steuer|mwst|exkl|zzgl/.test(rest)) continue;
-    const zahl = zahlLesen(m[4]), r = rang(m[2]);
-    if (zahl > 0 && (!best || r >= best.rang)) best = { betrag: zahl, waehrung: /USD|\$/.test((m[3] || '') + (m[5] || '')) ? 'USD' : 'EUR', rang: r };
+    const vorn = (m[1] + m[2]).toLowerCase(), mitte = m[3].toLowerCase();
+    if ((m[3].match(/\n/g) || []).length > 2) continue;
+    if (/zwischen|netto|steuer|mwst|ust|vat|tax|subtotal|bezahlt|rabatt|skonto|versand|anzahl|menge/.test(vorn)) continue;
+    if (/netto|exkl|excl|zzgl|zuzügl|ohne|subtotal|steuer(?!n)|vat\s*\d|mwst\s*\d|ust\s*\d|\d\s*%/.test(mitte.replace(/inkl\.?\s*(\d+\s*%\s*)?(mwst|ust|vat|steuer)|incl\.?\s*(\d+\s*%\s*)?(vat|tax)|inklusive\s*(mwst|ust)/g, ''))) continue;
+    const zahl = zahlLesen(m[5]), r = rang(m[2]);
+    if (zahl !== 0 && (!best || r > best.rang || (r === best.rang && Math.abs(zahl) >= Math.abs(best.betrag)))) best = { betrag: zahl, waehrung: /USD|\$/.test((m[4] || '') + (m[6] || '')) ? 'USD' : 'EUR', rang: r };
+    re.lastIndex = m.index + m[1].length + m[2].length; // überlappende Treffer zulassen
   }
   return best ? { betrag: best.betrag, waehrung: best.waehrung } : { betrag: null, waehrung: 'EUR' };
 }
@@ -533,7 +544,7 @@ function analysieren(e2, neuRechnen, mailText, pdfT) {
 }
 function analyseNachholen(max) {
   const l = register(); let n = 0;
-  for (const e2 of l) { if (n >= max) break; if (!e2.analysiert && (!e2.art || e2.art === 'rechnung' || e2.art === 'gutschrift')) { analysieren(e2, false); n++; } }
+  for (const e2 of l) { if (n >= max) break; if (!e2.analysiert && e2.status === 'neu' && (!e2.art || e2.art === 'rechnung' || e2.art === 'gutschrift')) { analysieren(e2, false); n++; } } // ab v20: nur „Zu prüfen“ – geprüfte Belege nie mehr nachträglich überschreiben
   if (n) registerSpeichern(l);
   return n;
 }
@@ -740,11 +751,11 @@ function imBereitOrdner(f, typ) {
 }
 // Ab v18: DATEV Upload Mail nimmt nur PDF (auch ZUGFeRD) und TIF/TIFF – keine XRechnung-XML, keine JPG/PNG.
 // Prüft Dateiendung, Dateiart UND Dateianfang. Rückgabe: '' = ok, sonst Grund für „von Hand hochladen“.
-function datevDateiGrund(f) {
+function datevDateiGrund(f, blob) {
   const n = String(f.getName() || '').toLowerCase(), t = String(f.getMimeType() || '').toLowerCase();
   const pdf = /\.pdf$/.test(n) && t === 'application/pdf', tif = /\.tiff?$/.test(n) && t === 'image/tiff';
   if (!pdf && !tif) return /\.xml$/.test(n) || /xml/.test(t) ? 'XML/E-Rechnung' : 'Dateiart ' + (n.match(/\.([a-z0-9]{1,6})$/) || ['', t || '?'])[1].toUpperCase();
-  const b = f.getBlob().getBytes();
+  const b = (blob || f.getBlob()).getBytes();
   if (b.length > DATEV_MAX_BYTES) return 'größer als 20 MB';
   const kopf = String.fromCharCode.apply(null, b.slice(0, 1024).map(x => x & 255));
   if (pdf && kopf.indexOf('%PDF') < 0) return 'kein gültiges PDF';
@@ -754,7 +765,7 @@ function datevDateiGrund(f) {
 // Je Beleg eine Mail mit genau der Original-Datei. Ab v19 (Entscheidung Kai 06.12.): erfolgreich versendet = erledigt →
 // Beleg wandert sofort nach „3 Hochgeladen“ (Status hochgeladen, DATEV-Status uebernommen). Kontrolle: DATEV schickt bei Problemen eine Fehler-Mail.
 function datevSenden(ids, erneut) {
-  const adr = datevAdressen(), l = register(), erg = [];
+  const adr = datevAdressen(), l = register(), erg = [], prot = [];
   if (!Object.keys(adr).length) throw new Error('Noch keine DATEV-Adresse eingetragen (Einstellungen › DATEV Upload Mail).');
   if (!datevAbsenderOk()) throw new Error('Der Absender ' + DATEV_ABSENDER + ' ist im Gmail-Konto nicht als „Senden als“-Adresse eingerichtet.');
   for (const id of ids.slice(0, 200)) {
@@ -767,15 +778,15 @@ function datevSenden(ids, erneut) {
     let f; try { f = DriveApp.getFileById(e2.datei); } catch (x) { fehler('Datei nicht lesbar'); continue; }
     if (!imBereitOrdner(f, e2.typ)) { fehler('Datei liegt nicht in „2 Bereit für DATEV › ' + e2.typ + '“'); continue; }
     if (!MAIL_RE.test(an) || !DATEV_DOMAIN.test(an.split('@')[1])) { fehler('DATEV-Adresse für „' + e2.typ + '“ ist keine Upload-Mail-Adresse – bitte neu eintragen'); continue; }
-    const grund = datevDateiGrund(f);
+    const blob = f.getBlob(), grund = datevDateiGrund(f, blob);
     if (grund) { e2.datev = e2.datev || {}; e2.datev.vonHand = grund; fehler('von Hand hochladen (' + grund + ')'); continue; }
     try {
       tagesZaehler('datev', DATEV_TAGESLIMIT);
-      GmailApp.sendEmail(an, sauber(f.getName()).slice(0, 150), 'Beleg ' + f.getName() + ' (KUHTIQ GmbH, ' + e2.typ + ').', { attachments: [f.getBlob()], from: DATEV_ABSENDER, name: 'KUHTIQ GmbH' });
+      GmailApp.sendEmail(an, sauber(f.getName()).slice(0, 150), 'Beleg ' + f.getName() + ' (KUHTIQ GmbH, ' + e2.typ + ').', { attachments: [blob], from: DATEV_ABSENDER, name: 'KUHTIQ GmbH' });
       const jetzt = new Date().toISOString();
       e2.datev = Object.assign({}, e2.datev || {}, { status: 'versendet', versendetAm: jetzt, an: an }); delete e2.datev.vonHand;
       (e2.datev.protokoll = e2.datev.protokoll || []).push({ zeit: jetzt, aktion: 'versendet', an: an });
-      mailProtokoll('DATEV | an ' + an + ' | ' + f.getName());
+      prot.push('DATEV | an ' + an + ' | ' + f.getName());
       try {
         f.moveTo(hochOrdner(e2));
         e2.status = 'hochgeladen'; e2.hochgeladenAm = heute(); e2.datev.status = 'uebernommen'; e2.datev.uebernommenAm = e2.hochgeladenAm;
@@ -786,6 +797,7 @@ function datevSenden(ids, erneut) {
     } catch (x) { fehler(String((x && x.message) || x)); if (/Tageslimit/.test(String(x && x.message))) break; }
   }
   registerSpeichern(l);
+  mailProtokoll(prot);
   return erg;
 }
 
