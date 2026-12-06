@@ -206,18 +206,24 @@ def main(einzeln=True):
         m = page.evaluate('GsAttrappe.ST.mails')
         ok(len(m) == 1 and m[0]['an'] == 'ba-123@uploadmail.datev.de' and m[0]['o'].get('from') == 'operator@kuhtiq.de' and len(m[0]['o'].get('attachments', [])) == 1, 'eine Mail je Beleg, an DATEV, von operator@, genau ein Anhang')
         reg = {x['id']: x for x in page.evaluate('GsAttrappe.register()')}
-        ok(reg['d1']['status'] == 'geprueft' and reg['d1']['datev']['status'] == 'versendet', '„versendet“ ≠ „übernommen“: Beleg bleibt in „Bereit für DATEV“')
+        d1o = page.evaluate('''() => { const e = GsAttrappe.register().find(x => x.id === 'd1'); return GsAttrappe.ST.dateien[e.datei].ordner; }''')
+        ok(reg['d1']['status'] == 'hochgeladen' and reg['d1']['datev']['status'] == 'uebernommen' and reg['d1']['hochgeladenAm'] and reg['d1']['datev']['versendetAm'], 'v19: gesendet = erledigt → Status „hochgeladen“, DATEV „übernommen“')
+        ok('3 Hochgeladen/2026/Q4/Betriebsausgaben' in d1o, f'v19: Datei liegt danach in „3 Hochgeladen › 2026 › Q4 › Belegtyp“ ({d1o})')
+        ok([p['aktion'] for p in reg['d1']['datev']['protokoll']][-2:] == ['versendet', 'nach „3 Hochgeladen“'], 'Versandprotokoll bleibt und nennt das Verschieben')
         j = roh(page, {**k, 'cmd': 'datevSenden', 'ids': ['d1']})
         ok(not j['ergebnis'][0]['ok'] and len(page.evaluate('GsAttrappe.ST.mails')) == 1, 'kein Doppelversand')
+        j = roh(page, {**k, 'cmd': 'datevSenden', 'ids': ['d1'], 'erneut': True})
+        ok(not j['ergebnis'][0]['ok'] and len(page.evaluate('GsAttrappe.ST.mails')) == 1, 'auch „erneut“ sendet nichts, was schon unter „Bei DATEV“ liegt')
+        roh(page, {**k, 'cmd': 'hochgeladen', 'ids': ['d1'], 'zurueck': True})
+        d1 = next(x for x in page.evaluate('GsAttrappe.register()') if x['id'] == 'd1')
+        ok(d1['status'] == 'geprueft' and d1['datev']['status'] == 'versendet' and not d1['hochgeladenAm'], '„doch nicht hochgeladen“ → zurück nach „Bereit“, Status „versendet“')
         page.evaluate('''() => { const e = GsAttrappe.register().find(x => x.id === 'd2'); GsAttrappe.ST.dateien[e.datei].ordner = 'KUHTIQ Belege/Privat'; }''')
         j = roh(page, {**k, 'cmd': 'datevSenden', 'ids': ['d2']})
         ok(not j['ergebnis'][0]['ok'] and 'Bereit' in j['ergebnis'][0]['err'], 'Datei außerhalb „2 Bereit für DATEV“ wird nicht gesendet')
         roh(page, {**k, 'cmd': 'hochgeladen', 'ids': ['d1'], 'datum': '2026-12-06'})
         d1 = next(x for x in page.evaluate('GsAttrappe.register()') if x['id'] == 'd1')
-        ok(d1['status'] == 'hochgeladen' and d1['datev']['status'] == 'uebernommen', '„Als übernommen markieren“ → übernommen + „3 Hochgeladen“')
+        ok(d1['status'] == 'hochgeladen' and d1['datev']['status'] == 'uebernommen', '„Als hochgeladen markieren“ (alter Stand „versendet“) → übernommen + „3 Hochgeladen“')
         roh(page, {**k, 'cmd': 'hochgeladen', 'ids': ['d1'], 'zurueck': True})
-        d1 = next(x for x in page.evaluate('GsAttrappe.register()') if x['id'] == 'd1')
-        ok(d1['status'] == 'geprueft' and d1['datev']['status'] == 'versendet', 'zurück → wieder „versendet“')
         # v18: nur PDF/TIF – XML, Bilder, falsches PDF werden „von Hand“ markiert, nicht gesendet
         n0 = len(page.evaluate('GsAttrappe.ST.mails'))
         page.evaluate('''() => {
@@ -240,7 +246,8 @@ def main(einzeln=True):
         ok(len(page.evaluate('GsAttrappe.ST.mails')) == n0 + 1, 'nur eine Mail (TIF) verschickt')
         reg = {x['id']: x for x in page.evaluate('GsAttrappe.register()')}
         ok(reg['dx']['datev'].get('vonHand') and not reg['dx']['datev'].get('status') and reg['dx']['status'] == 'geprueft', 'XML bleibt „Bereit“, Markierung „von Hand“')
-        ok(not reg['dt']['datev'].get('vonHand') and reg['dt']['datev']['status'] == 'versendet', 'TIF versendet')
+        ok(not reg['dt']['datev'].get('vonHand') and reg['dt']['status'] == 'hochgeladen' and reg['dt']['datev']['status'] == 'uebernommen', 'TIF versendet → „Bei DATEV“')
+        ok(page.evaluate('''() => { const R = GsAttrappe.register(), D = GsAttrappe.ST.dateien; return ['dx','dj','df'].every(id => D[R.find(x => x.id === id).datei].ordner.includes('2 Bereit für DATEV')); }'''), 'nicht gesendete bleiben in „2 Bereit für DATEV“')
         # alte, zu weit gefasste Adresse wird beim Senden abgelehnt
         page.evaluate('''() => GsAttrappe.ST.props && (GsAttrappe.ST.props['datev:adressen'] = JSON.stringify({ Betriebsausgaben: 'x@mail.datev.de' }))''')
         if page.evaluate("!!GsAttrappe.ST.props"):
@@ -256,6 +263,21 @@ def main(einzeln=True):
         page.wait_for_timeout(600)
         ok(page.evaluate('!!document.querySelector("[data-act=datev-senden]")'), 'Knopf „An DATEV senden“ sichtbar (Server v13 + Adresse)')
         ok('an DATEV gesendet' in page.evaluate('document.querySelector("main").innerText'), 'Chip „an DATEV gesendet“')
+        txt = page.evaluate('document.querySelector("main").textContent')
+        ok('Als übernommen markieren' not in txt and 'unter „Bei DATEV“' in txt and page.evaluate('!!document.querySelector("[data-act=ein-hoch]")'), 'v19: kein „Als übernommen markieren“, Hinweis „Bei DATEV“, „Als hochgeladen markieren“ bleibt für „von Hand“')
+        page.evaluate('() => { EIN.filter = "hochgeladen"; route(); }')
+        page.wait_for_timeout(300)
+        ok('an DATEV gesendet' in page.evaluate('document.querySelector("main").textContent'), 'Reiter „Bei DATEV“: Chip „an DATEV gesendet“ sichtbar')
+        # Freitags-Automatik: gleiches Verhalten (gesendet = „Bei DATEV“), „von Hand“ wird übersprungen
+        page.evaluate('''() => { GsAttrappe.beleg({ id: 'dfr', datum: '2026-11-20', lieferant: 'LFr', betrag: 4 }); GsAttrappe.ST.mails.length = 0; }''')
+        roh(page, {**k, 'cmd': 'eingangSetzen', 'id': 'dfr', 'status': 'geprueft', 'art': 'rechnung', 'typ': 'Betriebsausgaben'})
+        roh(page, {**k, 'cmd': 'datevEinstellungen', 'freitag': True})
+        page.evaluate('() => GsAttrappe.freitag()')
+        reg = {x['id']: x for x in page.evaluate('GsAttrappe.register()')}
+        dm = [m for m in page.evaluate('GsAttrappe.ST.mails') if 'uploadmail.datev.de' in m['an']]
+        ok(len(dm) == 1 and reg['dfr']['status'] == 'hochgeladen' and reg['dfr']['datev']['status'] == 'uebernommen' and 'Q4' in page.evaluate("GsAttrappe.ordnerVon('dfr')"), 'Freitags-Automatik: nur der neue Beleg gesendet → „Bei DATEV“')
+        ok(reg['dx']['status'] == 'geprueft' and reg['d1']['status'] == 'geprueft', 'Freitags-Automatik: „von Hand“ und schon Gesendetes bleiben liegen')
+        roh(page, {**k, 'cmd': 'datevEinstellungen', 'freitag': False})
 
         print('S5. Wochenabschluss')
         page.evaluate('() => { GsAttrappe.ST.mails.length = 0; KZ_GEMELDET = Date.now() + 864e5; }')
@@ -265,9 +287,9 @@ def main(einzeln=True):
         ok(j.get('ok') and len(m) == 1 and m[0]['an'] == 'test@example.org', 'Wochenmail nur an das eigene Konto')
         ok('€' not in m[0]['betreff'] and not any(ch.isdigit() and ',' in m[0]['betreff'] for ch in m[0]['betreff']), f'Betreff ohne Beträge ({m[0]["betreff"]})')
         print(m[0]['text']) if einzeln else None
-        ok('Kundenrechnungen' in m[0]['text'] and 'versendet, noch nicht als übernommen markiert: 3' in m[0]['text'], 'Wochenmail enthält DATEV-Stand und Kundenrechnungen')
+        ok('Kundenrechnungen' in m[0]['text'] and 'gesendet, aber noch nicht unter „Bei DATEV“: 2' in m[0]['text'], 'Wochenmail enthält DATEV-Stand und Kundenrechnungen')
         z = j['zahlen']
-        ok(z['datevVersendet'] == 3 and z['kunden']['offen'] == 2, 'Zahlen stimmen')
+        ok(z['datevVersendet'] == 2 and z['kunden']['offen'] == 2, 'Zahlen stimmen')
         roh(page, {**k, 'cmd': 'wochenabschluss', 'an': False})
         ok(not roh(page, {**k, 'cmd': 'wochenabschluss'})['an'], 'Wochenmail abschaltbar')
         page.evaluate('() => { WOCHE.daten = null; location.hash = "#/uebersicht"; route(); }')

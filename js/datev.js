@@ -31,12 +31,14 @@ async function datevLaden(neu) {
 function datevImEingang() { if (!DATEV.geladen) datevLaden().then(neu => { if (neu && datevAktiv() && location.hash.startsWith('#/eingang') && $('#modal').hidden) route(); }); }
 function datevBannerHtml() {
   if (!datevAktiv()) return `<div class="banner">Nach dem Hochladen zu DATEV Unternehmen online: Belege anhaken und <button class="btn sm pri" data-act="ein-hoch">Als hochgeladen markieren</button> <button class="btn sm" data-act="ein-alle">alle an/aus</button><br><span class="small muted">Sie wandern dann nach „3 Hochgeladen › Jahr › Quartal › Belegtyp“.</span></div>`;
+  // Ab Server v19: erfolgreich gesendet = erledigt, der Beleg liegt danach unter „Bei DATEV“ (Entscheidung Kai 06.12.).
+  if (SV.version >= 19) return `<div class="banner"><span>Belege anhaken und <button class="btn sm pri" data-act="datev-senden">An DATEV senden</button> <button class="btn sm" data-act="ein-alle">alle an/aus</button> – je Beleg eine Mail an die Upload-Mail-Adresse des Belegtyps; danach liegen sie unter „Bei DATEV“.<br><span class="small muted">Kommt etwas nicht an, schickt DATEV eine Fehler-Mail. Belege mit „von Hand zu DATEV“ (XML/Bilder) selbst in DATEV hochladen und dann <button class="btn sm" data-act="ein-hoch">Als hochgeladen markieren</button></span></span></div>`;
   return `<div class="banner"><span>Belege anhaken und <button class="btn sm pri" data-act="datev-senden">An DATEV senden</button> – je Beleg eine Mail an die Upload-Mail-Adresse des Belegtyps. Sind sie in DATEV Unternehmen online angekommen: anhaken und <button class="btn sm" data-act="ein-hoch">Als übernommen markieren</button> <button class="btn sm" data-act="ein-alle">alle an/aus</button><br><span class="small muted">„gesendet“ heißt noch nicht übernommen – erst „Als übernommen markieren“ legt sie nach „3 Hochgeladen“.</span></span></div>`;
 }
 function datevChip(e) {
   const d = e.datev; if (!d) return '';
   if (d.status === 'versendet') return ` <span class="chip offen" title="${esc('gesendet am ' + dde(String(d.versendetAm || '').slice(0, 10)) + ' an ' + (d.an || ''))}">an DATEV gesendet</span>`;
-  if (d.status === 'uebernommen') return '';
+  if (d.status === 'uebernommen') return d.versendetAm ? ` <span class="chip bezahlt" title="${esc('gesendet am ' + dde(String(d.versendetAm).slice(0, 10)) + ' an ' + (d.an || ''))}">an DATEV gesendet</span>` : '';
   if (d.vonHand) return ` <span class="chip pruefen" title="${esc('DATEV Upload Mail nimmt nur PDF/TIF: ' + d.vonHand)}">von Hand zu DATEV</span>`;
   const f = (d.protokoll || []).slice(-1)[0];
   return f && f.aktion === 'Fehler' ? ` <span class="chip storniert" title="${esc(f.text || '')}">DATEV-Fehler</span>` : '';
@@ -57,7 +59,8 @@ async function datevSendenKnopf() {
     const j = await srv('datevSenden', { ids, erneut });
     EIN.liste = j.liste; EINAUSW = new Set(); route();
     const gut = j.ergebnis.filter(x => x.ok).length, schlecht = j.ergebnis.filter(x => !x.ok);
-    toast(`${gut} an DATEV gesendet.` + (schlecht.length ? ` ${schlecht.length} nicht: ${[...new Set(schlecht.map(x => x.err))].join('; ')}` : ''), !!schlecht.length);
+    if (gut) setTimeout(oneDriveSpiegeln, 300);
+    toast(`${gut} an DATEV gesendet` + (gut && SV.version >= 19 ? ' – liegen jetzt unter „Bei DATEV“.' : '.') + (schlecht.length ? ` ${schlecht.length} nicht: ${[...new Set(schlecht.map(x => x.err))].join('; ')}` : ''), !!schlecht.length);
   } catch (err) { toast('Senden an DATEV fehlgeschlagen: ' + err.message, true); }
 }
 // Einstellungen › DATEV Upload Mail + Wochenmail (Inhalt wird nachgeladen)
@@ -110,7 +113,7 @@ function wocheKachelHtml() {
   return `<h2>Wochenabschluss</h2><div class="card">${WOCHE.err ? `<div class="small muted">Nicht ladbar: ${esc(WOCHE.err)}</div>` : !z ? '<div class="small muted">Wird geladen …</div>' : `
     ${zeile('Neu eingegangen (7 Tage)', z.neu)}${zeile('Noch „Zu prüfen“', z.zuPruefen, z.zuPruefen > 0)}
     ${zeile(`Zu zahlen bis ${WTAGE[zahlTag()]}, ${dde(z.zahltag)}`, `${z.zahlen.anzahl} · ${eur(z.zahlen.summe)}`)}${zeile('Überfällig', z.ueberfaellig.anzahl ? `${z.ueberfaellig.anzahl} · ${eur(z.ueberfaellig.summe)}` : '0', z.ueberfaellig.anzahl > 0)}
-    ${zeile('Bereit für DATEV, noch nicht gesendet', z.datevBereit)}${zeile('An DATEV gesendet, noch nicht übernommen', z.datevVersendet, z.datevVersendet > 0)}
+    ${zeile('Bereit für DATEV, noch nicht gesendet', z.datevBereit)}${zeile('An DATEV gesendet, noch nicht unter „Bei DATEV“', z.datevVersendet, z.datevVersendet > 0)}
     ${zeile('Fehlende Belege offen', z.fehlend, z.fehlend > 0)}${zeile('Offene Kundenrechnungen', `${k.offen} · ${eur(k.offenSumme)}`)}${zeile('davon überfällig', k.ueberfaellig ? `${k.ueberfaellig} · ${eur(k.ueberfaelligSumme)}` : '0', k.ueberfaellig > 0)}`}
     <p style="margin-bottom:0"><button class="btn sm" data-act="woche-senden">Wochenmail jetzt senden</button> <span class="small muted">geht nur an dein eigenes Konto</span></p></div>`;
 }

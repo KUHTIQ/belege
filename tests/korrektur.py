@@ -349,6 +349,8 @@ def main(einzeln=True):
           GsAttrappe.mail('tk9s', [T('k9s', 'Fimeya <x@fimeya.example>', 'Ihre Anfrage', 'Die Rechnung folgt nach Auftrag.', [P('Angebot_123.pdf')])]);
           GsAttrappe.mail('tk9t', [T('k9t', 'Spedition <s@sped.example>', 'Commercial Invoice', 'invoice attached', [P('Commercial_Invoice_09.pdf'), P('Proforma-Rechnung.pdf')])]);
           GsAttrappe.mail('tk9u', [{ id: 'k9u', von: 'Kai <kai@kuhtiq.de>', an: 'admin@kuhtiq.de', betreff: 'WG: Transport', text: '---------- Weitergeleitete Nachricht ---------\\nVon: Spedition <s@sped.example>\\nBetreff: Transport\\nanbei die invoice', anhaenge: [P('dok.pdf')], datum: '2026-12-03T10:00:00' }]);
+          GsAttrappe.mail('tk9w', [T('k9w', 'DATEV <noreply@service.datev.de>', 'Upload Mail: Beleg konnte nicht verarbeitet werden', 'Ihre Upload Mail wurde abgelehnt.', [P('2026-12-01 Lief - Rechnung.pdf')])]);
+          GsAttrappe.mail('tk9x', [T('k9x', 'DATEV eG <rechnung@datev.de>', 'Ihre Rechnung 12/2026', 'Anbei Ihre Rechnung.', [P('Rechnung_DATEV.pdf')])]);
           GsAttrappe.mail('tk9v', [T('k9v', 'Shop <info@shop.example>', 'Ihre Bestellung', 'Wir haben eine Rechnungsadresse.', [P('agb.pdf')])]);
         }''')
         n = page.evaluate('GsAttrappe.sammeln()')
@@ -365,7 +367,9 @@ def main(einzeln=True):
         ok('k9r' in reg, 'v16: Steuerberater mit „Rechnung Nr“ im Betreff wird eingesammelt')
         for m, was in [('k9p', 'Steuerberater-BWA (Rechnung nur im Text)'), ('k9q', 'Steuerberater-Mandanteninfo'), ('k9s', 'Angebot-PDF (Rechnung im Text)'), ('k9t', 'Commercial Invoice/Proforma'), ('k9u', 'eigene Weiterleitung mit Stichwort nur im Text'), ('k9v', '„Rechnungsadresse“ im Text ohne Rechnungs-Stichwort')]:
             ok(m not in reg, f'v16: {was} nicht eingesammelt')
-        ok(n == 8, f'genau 8 neue Belege ({n})')
+        ok('k9w' not in reg, 'v19: DATEV-Fehler-Mail der Upload Mail (an admin@, mit PDF) wird nicht als Beleg eingesammelt')
+        ok('k9x' in reg, 'v19: echte DATEV-Rechnung wird weiter eingesammelt')
+        ok(n == 9, f'genau 9 neue Belege ({n})')
         ok(any('{rechnung invoice' in q and q.count('-from:kuhtiq.de') >= 2 for q in page.evaluate('GsAttrappe.ST.suchen')), 'v16: Suche umfasst Mailtext, ohne eigene Absender')
         ok(any('has:attachment' in q and '-in:sent' in q and 'google.com' not in q for q in page.evaluate('GsAttrappe.ST.suchen')), 'Suche umfasst das ganze Konto nur mit Anhang, ohne Google-Ausschluss')
         p = page.evaluate('GsAttrappe.privat()')

@@ -52,7 +52,7 @@
     ScriptApp: { getProjectTriggers: () => [{ getHandlerFunction: () => 'sammeln' }, { getHandlerFunction: () => 'taeglich' }] },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: t => ({ _t: t, setMimeType() { return this; } }) },
     Utilities: {
-      formatDate: (d, tz, f) => f === 'u' ? String(d.getDay() || 7) : f === 'w' ? String(Math.ceil((((d - new Date(d.getFullYear(), 0, 1)) / 864e5) + 1) / 7)) : f.replace('yyyy', d.getFullYear()).replace('MM', zwei(d.getMonth() + 1)).replace('dd', zwei(d.getDate())).replace('HH', zwei(d.getHours())).replace('mm', zwei(d.getMinutes())).replace('ss', zwei(d.getSeconds())),
+      formatDate: (d, tz, f) => f === 'u' ? (ST.wochentag || String(d.getDay() || 7)) : f === 'w' ? String(Math.ceil((((d - new Date(d.getFullYear(), 0, 1)) / 864e5) + 1) / 7)) : f.replace('yyyy', d.getFullYear()).replace('MM', zwei(d.getMonth() + 1)).replace('dd', zwei(d.getDate())).replace('HH', zwei(d.getHours())).replace('mm', zwei(d.getMinutes())).replace('ss', zwei(d.getSeconds())),
       newBlob: blob, getUuid: () => crypto.randomUUID(), base64Decode: s => Uint8Array.from(atob(s), c => c.charCodeAt(0)),
       base64Encode: a => btoa(String.fromCharCode(...a)), computeDigest: (alg, bytes) => { const h = new Array(16).fill(7); bytes.forEach((b, i) => { h[i % 16] = (h[i % 16] * 31 + b + i) & 255; }); return h; }, DigestAlgorithm: { MD5: 'md5' }
     },
@@ -61,7 +61,7 @@
   const namen = Object.keys(google);
   let CODE = '';
   // Testanteile: OCR-Text kommt aus ST.pdfText (statt Google-Texterkennung)
-  const ZUSATZ = '\nfunction pdfText(id) { return (__ST.pdfText[id] || ""); }\nreturn { doPost: doPost, gmailNachholen: gmailNachholen, sammelnIntern: sammelnIntern, privatAufraeumen: privatAufraeumen };';
+  const ZUSATZ = '\nfunction pdfText(id) { return (__ST.pdfText[id] || ""); }\nreturn { doPost: doPost, gmailNachholen: gmailNachholen, sammelnIntern: sammelnIntern, privatAufraeumen: privatAufraeumen, freitagsRoutine: freitagsRoutine };';
   const laden = () => new Function(...namen, '__ST', CODE + ZUSATZ)(...namen.map(n => google[n]), ST);
   function aufruf(body) {
     const s = laden();
@@ -103,6 +103,8 @@
     // Mail-Verlauf für GmailApp.search() bereitstellen (die Suche liefert im Test alle; der Server muss selbst filtern)
     mail(threadId, msgs, labels) { ST.suche.push(threadId); ST.threadMsgs[threadId] = msgs; thread(threadId); msgs.forEach(m => { ST.msgThread[m.id] = threadId; }); (labels || []).forEach(l => { ST.labels.add(l); ST.threads[threadId].labels.add(l); }); },
     sammeln() { return laden().sammelnIntern(false); },
-    privat() { return laden().privatAufraeumen(30); }
+    privat() { return laden().privatAufraeumen(30); },
+    // Freitagsroutine auslösen (ST.wochentag = '5' simuliert Freitag)
+    freitag() { const alt = ST.wochentag; ST.wochentag = '5'; try { return laden().freitagsRoutine(); } finally { ST.wochentag = alt; } }
   };
 })();

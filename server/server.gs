@@ -10,6 +10,8 @@ const POSTFACH_LABELS = ['7. Invoice', '3. Office', '3. Vertrieb', '3. Einkauf',
 // Ab v14: Mails direkt an admin@ nur mit Rechnungs-Anhang (PDF/XML + Stichwort in Betreff oder Dateiname); nie von eigenen Adressen oder Google/Systemen.
 const ADMIN_POSTFACH = 'admin';
 const RECHNUNG_RE = /rechnung|invoice|receipt|quittung|beleg|bill|gutschrift|zahlungsbeleg|your order/i;
+// Ab v19: Rückmeldungen der DATEV Upload Mail (z. B. Fehler-Mail an admin@, oft mit dem Original-PDF) sind kein neuer Beleg.
+const DATEV_RUECKMELDUNG_RE = /upload[- ]?mail/i;
 const SYSTEM_RE = /mailer-daemon|postmaster@/i; // ab v15: Google-Absender (z. B. Google Payments) nicht mehr ausgeschlossen – Rechnungs-Anhang entscheidet
 // Ab v14: private (ignorierte) Absender in Gmail wegräumen: Stichwort → Label; Postfach-Labels ab, gelesen, archiviert. Nie in die App.
 // Andere Regeln: Skript-Eigenschaft 'gmail:privat' (JSON-Objekt).
@@ -31,7 +33,7 @@ const IGNORIEREN_STD = ['ionos'];
 const FEHLERDATEI = 'Fehlerprotokoll.txt';
 const MAILPROTOKOLL = 'Mailprotokoll.txt';
 const SICHERUNGEN = 'Sicherungen Server';
-const VERSION = 18;
+const VERSION = 19;
 const MAIL_TAGESLIMIT = 30;         // Versand von Rechnungen/Angeboten an Kunden je Tag
 const DATEV_TAGESLIMIT = 150;       // Versand an DATEV Upload Mail je Tag
 const DATEV_ABSENDER = 'operator@' + DOMAIN; // ab v17 (vorher vertrieb@); Kundenbelege gehen weiter von vertrieb@
@@ -309,6 +311,7 @@ function sammelnIntern(melden) {
 // Ab v14: Postfach der Mail bestimmen (invoice zuerst). Sonst (ab v15: jede Adresse im Konto) nur mit Rechnungs-Anhang → admin@.
 function postfachVon(m) {
   const anAdr = (m.getTo() + ',' + m.getCc()).toLowerCase(), von = String(m.getFrom() || '').toLowerCase();
+  if (/[@.]datev\.de\b/.test(von) && (DATEV_RUECKMELDUNG_RE.test(m.getSubject()) || DATEV_RUECKMELDUNG_RE.test(m.getPlainBody()))) return null;
   const pf = POSTFAECHER.find(p => anAdr.includes(p + '@' + DOMAIN));
   if (pf) return (pf !== POSTFAECHER[0] && von.includes('@' + DOMAIN)) ? null : pf;
   // Ab v15: jede andere Mail im Konto (nicht nur an admin@). Eigene Adressen nur als echte Weiterleitung (WG:/Fwd: mit fremdem Originalabsender),
@@ -737,7 +740,8 @@ function datevDateiGrund(f) {
   if (tif && !/^(II\*\u0000|MM\u0000\*)/.test(kopf)) return 'kein gültiges TIF';
   return '';
 }
-// Je Beleg eine Mail mit genau der Original-Datei. Status „versendet“ ≠ „von DATEV übernommen“ (setzt Kai per „Als hochgeladen markieren“).
+// Je Beleg eine Mail mit genau der Original-Datei. Ab v19 (Entscheidung Kai 06.12.): erfolgreich versendet = erledigt →
+// Beleg wandert sofort nach „3 Hochgeladen“ (Status hochgeladen, DATEV-Status uebernommen). Kontrolle: DATEV schickt bei Problemen eine Fehler-Mail.
 function datevSenden(ids, erneut) {
   const adr = datevAdressen(), l = register(), erg = [];
   if (!Object.keys(adr).length) throw new Error('Noch keine DATEV-Adresse eingetragen (Einstellungen › DATEV Upload Mail).');
@@ -761,6 +765,12 @@ function datevSenden(ids, erneut) {
       e2.datev = Object.assign({}, e2.datev || {}, { status: 'versendet', versendetAm: jetzt, an: an }); delete e2.datev.vonHand;
       (e2.datev.protokoll = e2.datev.protokoll || []).push({ zeit: jetzt, aktion: 'versendet', an: an });
       mailProtokoll('DATEV | an ' + an + ' | ' + f.getName());
+      try {
+        f.moveTo(hochOrdner(e2));
+        e2.status = 'hochgeladen'; e2.hochgeladenAm = heute(); e2.datev.status = 'uebernommen'; e2.datev.uebernommenAm = e2.hochgeladenAm;
+        e2.datev.protokoll.push({ zeit: new Date().toISOString(), aktion: 'nach „3 Hochgeladen“' });
+      } catch (x) { e2.datev.protokoll.push({ zeit: new Date().toISOString(), aktion: 'Fehler', text: 'gesendet, aber nicht verschoben: ' + String((x && x.message) || x) }); fehlerMerken('DATEV verschieben', x); }
+      e2.geaendert = new Date().toISOString();
       erg.push({ id: id, ok: true });
     } catch (x) { fehler(String((x && x.message) || x)); if (/Tageslimit/.test(String(x && x.message))) break; }
   }
@@ -807,7 +817,7 @@ function wochenmail(test) {
     '• überfällig: ' + z.ueberfaellig.anzahl + (z.ueberfaellig.anzahl ? ', ' + g(z.ueberfaellig.summe) : ''), '',
     'DATEV',
     '• „Bereit für DATEV“, noch nicht versendet: ' + z.datevBereit,
-    '• versendet, noch nicht als übernommen markiert: ' + z.datevVersendet,
+    '• gesendet, aber noch nicht unter „Bei DATEV“: ' + z.datevVersendet,
     '• fehlende Belege offen: ' + z.fehlend, '',
     'Kundenrechnungen',
     k ? '• offen: ' + k.offen + ' (' + g(k.offenSumme) + '), davon überfällig: ' + k.ueberfaellig + (k.ueberfaellig ? ' (' + g(k.ueberfaelligSumme) + ')' : '') + ' – Stand App ' + ddmm(String(k.stand).slice(0, 10)) : '• noch keine Zahlen (App einmal öffnen)', '',
