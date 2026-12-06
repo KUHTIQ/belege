@@ -48,7 +48,7 @@ class App:
         self.js('([e, t]) => GsAttrappe.beleg(e, t)', [e, TEXT.format(n=n)])
         if art in ('rechnung', 'gutschrift'):  # so wie sammelnIntern: Rechnungen werden gleich ausgelesen
             self.js("(id) => srv('eingangAnalyse', { id })", e['id'])
-        self.js('async () => { await einLaden(); }')
+        self.js('async () => { while (EIN.laden) await new Promise(r => setTimeout(r, 50)); await einLaden(); }')
         return e['id']
 
     def posten(self, betrag=119.0):
@@ -173,6 +173,7 @@ def main(einzeln=True):
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         ctx = browser.new_context(service_workers='block', bypass_csp=True)  # Testattrappe nutzt new Function/Inline-Script; CSP prüft tests/sicherheit.py
+        ctx.add_init_script("try { sessionStorage.setItem('kuhtiq-offen', '9000000000000000'); } catch (e) {}")  # App-Sperre in diesen Tests offen; geprüft in tests/sperre.py
         page = ctx.new_page()
         fehler = []
         page.on('pageerror', lambda e: fehler.append(str(e)))
@@ -270,7 +271,7 @@ def main(einzeln=True):
         ok(not z['srv'].get('posten') and next(x for x in z['fehlend'] if x['id'] == p2)['status'] == 'offen', 'Posten gelöst: wieder offen')
 
         print('K8. Gmail nach dem Ablegen (ab v14): archiviert + gelesen, offene Nachbarn')
-        neu = lambda e: page.evaluate('async (e) => { GsAttrappe.beleg(e, "x"); await einLaden(); }', e)
+        neu = lambda e: page.evaluate('async (e) => { GsAttrappe.beleg(e, "x"); while (EIN.laden) await new Promise(r => setTimeout(r, 50)); await einLaden(); }', e)
         def fertig(id, neu_erwartet=False):
             page.wait_for_function('([id, n]) => { const r = GsAttrappe.register().find(x => x.id === id); return r && (n ? r.status === "neu" : r.status !== "neu"); }', arg=[id, neu_erwartet], timeout=8000)
         g = lambda t: page.evaluate('(t) => ({ l: GsAttrappe.labels(t), a: GsAttrappe.archiviert(t), r: GsAttrappe.gelesen(t) })', t)
@@ -299,7 +300,7 @@ def main(einzeln=True):
         fertig('gk8x5-0')
         z = g('tgk8x5')
         ok('7. Invoice' not in z['l'] and 'Privat' in z['l'] and z['a'] and z['r'], f'„7. Invoice“ abgenommen, fremde Labels bleiben ({z})')
-        page.evaluate('async () => { await einLaden(); }')
+        page.evaluate('async () => { while (EIN.laden) await new Promise(r => setTimeout(r, 50)); await einLaden(); }')
         a.oeffnen('gk8x5-0')
         a.klick('neu')
         fertig('gk8x5-0', True)

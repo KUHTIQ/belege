@@ -14,6 +14,7 @@ document.addEventListener('input', e => {
 document.addEventListener('change', async e => {
   const el = e.target;
   if (el.dataset.act === 'z-ausw') { ZAUSW = ZAUSW || new Set(); el.checked ? ZAUSW.add(el.dataset.id) : ZAUSW.delete(el.dataset.id); return; }
+  if (el.dataset.act === 'sperre-min') return sperreAktion('sperre-min', el);
   if (el.dataset.act === 'datev-freitag') return datevFreitag(el.value === '1');
   if (el.dataset.act === 'woche-an') return wocheAn(el.value === '1');
   if (el.dataset.act === 'z-tag' || el.dataset.act === 'z-mail' || el.dataset.act === 'z-kal') { const z = { ...(S().zahlen || {}) }; if (el.dataset.act === 'z-tag') z.tag = num(el.value); if (el.dataset.act === 'z-mail') z.mail = el.value === '1'; if (el.dataset.act === 'z-kal') z.kalender = el.value === '1'; S().zahlen = z; await save(); await zahlEinstellungenSenden(true); toast('Gespeichert'); return; }
@@ -64,6 +65,7 @@ document.addEventListener('click', async e => {
   const btn = e.target.closest('[data-act]'); if (!btn || btn.tagName === 'INPUT') return;
   const act = btn.dataset.act;
   if (act === 'theme') { e.preventDefault(); themeSetzen(btn.dataset.t); return route(); }
+  if (act.startsWith('sperre-')) { if (act !== 'sperre-min') { e.preventDefault(); sperreAktion(act, btn); } return; }
   try {
     switch (act) {
       case 'folder': return folderConnect(false);

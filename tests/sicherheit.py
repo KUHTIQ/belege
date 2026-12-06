@@ -56,6 +56,7 @@ def main(einzeln=True):
 
         print('S1. Content-Security-Policy')
         ctx = browser.new_context(service_workers='block')
+        ctx.add_init_script("try { sessionStorage.setItem('kuhtiq-offen', '9000000000000000'); } catch (e) {}")  # App-Sperre in diesen Tests offen; geprüft in tests/sperre.py
         page = ctx.new_page()
         fehler = []
         page.on('pageerror', lambda e: fehler.append(str(e)))
@@ -80,6 +81,7 @@ def main(einzeln=True):
 
         # Ab hier mit nachgebildetem Google (new Function im Testcode braucht bypass_csp – die Escapes werden so OHNE CSP-Schutz geprüft)
         ctx = browser.new_context(service_workers='block', bypass_csp=True, accept_downloads=True)
+        ctx.add_init_script("try { sessionStorage.setItem('kuhtiq-offen', '9000000000000000'); } catch (e) {}")  # App-Sperre in diesen Tests offen; geprüft in tests/sperre.py
         page = ctx.new_page()
         fehler = []
         dialoge = []
@@ -259,6 +261,7 @@ def main(einzeln=True):
         dialoge.clear()
         page.on('dialog', lambda d: None)
         ctx2 = browser.new_context(service_workers='block')
+        ctx2.add_init_script("try { sessionStorage.setItem('kuhtiq-offen', '9000000000000000'); } catch (e) {}")  # App-Sperre in diesen Tests offen; geprüft in tests/sperre.py
         p2 = ctx2.new_page()
         d2 = []
         p2.on('dialog', lambda d: (d2.append(d.message), d.dismiss()))

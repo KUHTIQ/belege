@@ -406,3 +406,21 @@ html[data-theme="dunkel"] select option{background:var(--card-solid,var(--card))
 /* 1.25.8: Wochenabschluss – auffällige Werte (zusätzlich zum Text) */
 .zrow .warnwert { color: var(--st-check-fg); font-weight: 600; }
 html[data-theme="dunkel"] .zrow .warnwert { color: #F2BD65; }
+
+/* 1.26.0 App-Sperre (Passwort / Face ID / Windows Hello) */
+#sperre{position:fixed;inset:0;z-index:10000;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:24px 16px;overflow:auto}
+#sperre[hidden]{display:none}
+html.gesperrt body{overflow:hidden}
+html.gesperrt .shell,html.gesperrt #modal,html.gesperrt #toast{visibility:hidden}
+.sp-box{width:100%;max-width:380px;background:var(--card-solid,var(--card));border:1px solid var(--line);border-radius:16px;padding:26px 22px;text-align:center}
+.sp-box h1{font-size:22px;margin:10px 0 8px}
+.sp-box form{text-align:left;margin-top:12px}
+.sp-box label{margin-top:10px}
+.sp-logo{max-width:190px;height:auto;display:block;margin:0 auto 6px}
+.sp-gross{width:100%;padding:12px 14px;font-size:16px;margin-top:12px}
+.sp-chk{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--text);margin-top:14px}
+.sp-chk input{width:auto}
+.sp-msg{min-height:1.3em;margin:8px 0 0;color:var(--danger);font-size:13.5px}
+.sp-msg.gut{color:var(--st-ok-fg,inherit)}
+.sp-oder{margin:12px 0 0}
+.sp-box h1::after{margin-left:auto;margin-right:auto}

@@ -67,8 +67,18 @@ class FakeServer:
         route.fulfill(status=200, content_type='application/json', body=json.dumps(j))
 
 
+def warten(page, ausdruck, ms=30000):
+    """Wie wait_for_function, aber ohne eval im Browser (die CSP der App verbietet es; wait_for_function scheiterte dadurch zufällig)."""
+    for _ in range(ms // 100):
+        if page.evaluate(ausdruck):
+            return
+        page.wait_for_timeout(100)
+    raise TimeoutError('Zeitüberschreitung: ' + ausdruck)
+
+
 def geraet(browser, base, fake, name):
     ctx = browser.new_context(service_workers='block', accept_downloads=True)
+    ctx.add_init_script("try { sessionStorage.setItem('kuhtiq-offen', '9000000000000000'); } catch (e) {}")  # App-Sperre in diesen Tests offen; geprüft in tests/sperre.py
     page = ctx.new_page()
     page.errors = []
     page.on('pageerror', lambda e: page.errors.append(str(e)))
@@ -76,7 +86,7 @@ def geraet(browser, base, fake, name):
     page.route('https://accounts.google.com/**', lambda r: r.abort())
     page.route('https://script.google.com/**', fake.antwort)
     page.goto(base + 'index.html')
-    page.wait_for_function('typeof DB !== "undefined" && DB.data && document.querySelector("main, #main, .shell")')
+    warten(page, 'typeof DB !== "undefined" && !!DB.data && !!document.querySelector("main, #main, .shell")')
     page.evaluate('''async () => { SRV = { url: %s, key: 'testschluessel' }; await kvSet('server', SRV); }''' % json.dumps(FakeServer.URL))
     page.geraet = name
     return ctx, page
@@ -172,7 +182,7 @@ def main():
         ok(not fremd, 'keine Scripte von fremden Servern ' + '; '.join(fremd))
         ok('vendor/qrcode.min.js' in sw, 'QR-Bibliothek im Offline-Cache (sw.js)')
         pc.evaluate('''() => { const d = document.createElement('div'); d.id = 'qr'; document.body.appendChild(d); qrZeigen(); }''')
-        pc.wait_for_function('document.querySelector("#qr canvas, #qr img")', timeout=5000)
+        warten(pc, '!!document.querySelector("#qr canvas, #qr img")', 5000)
         ok(pc.evaluate('typeof QRCode') == 'function', 'QR-Code aus vendor/qrcode.min.js erzeugt')
         browser.close()
     srv.shutdown()
@@ -183,6 +193,9 @@ def main():
     print('11. Sicherheit (tests/sicherheit.py: CSP, XSS, Server-Grenzen, DATEV, Wochenabschluss, Exporte)')
     import sicherheit
     FEHLER.extend(sicherheit.main(einzeln=False) or [])
+    print('12. App-Sperre (tests/sperre.py: Passwort, Zeitsperre, Face ID/Windows Hello, Zurücksetzen)')
+    import sperre
+    sperre.main(einzeln=False)
     print()
     if FEHLER:
         print(f'{len(FEHLER)} Fehler.')
