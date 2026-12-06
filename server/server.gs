@@ -14,6 +14,13 @@ const SYSTEM_RE = /mailer-daemon|postmaster@/i; // ab v15: Google-Absender (z. B
 // Ab v14: private (ignorierte) Absender in Gmail wegräumen: Stichwort → Label; Postfach-Labels ab, gelesen, archiviert. Nie in die App.
 // Andere Regeln: Skript-Eigenschaft 'gmail:privat' (JSON-Objekt).
 const PRIVAT_STD = { ionos: 'Privat/IONOS' };
+// Ab v16: Rechnungs-Stichwort auch im Mailtext (nur mit PDF/XML-Anhang, nie von eigenen Adressen).
+const RECHNUNG_TEXT_RE = /\brechnung(?!s?(adresse|anschrift|empfänger))|\binvoice|\breceipt|\bquittung|\bgutschrift|zahlungsbeleg/i;
+// Ab v16: keine Belege – Anhänge mit diesen Namen zählen nicht (Angebote, Proforma, eigene Commercial Invoices).
+const KEIN_BELEG_RE = /angebot|offre|quotation|proforma|pro[\s_\-]?forma|commercial[\s_\-]*invoice/i;
+// Ab v16: Steuerberater – nur mit „Rechnung Nr“ im Betreff (sonst BWA, Jahresabschluss, Mandanten-Infos). Andere Liste: Skript-Eigenschaft 'gmail:steuerberater' (JSON-Liste).
+const STEUERBERATER_STD = ['heidinger'];
+const STB_RECHNUNG_RE = /rechnung\s*(nr|nummer|no)\b/i;
 const APP = 'https://kuhtiq.github.io/belege/#/eingang';
 const EIN = ['Eingangsbelege'];
 const ST = { neu: '1 Zu prüfen', geprueft: '2 Bereit für DATEV', hochgeladen: '3 Hochgeladen', aussortiert: '0 Aussortiert', eigen: '5 Selbst ablegen', info: '4 Info & Korrespondenz' };
@@ -24,7 +31,7 @@ const IGNORIEREN_STD = ['ionos'];
 const FEHLERDATEI = 'Fehlerprotokoll.txt';
 const MAILPROTOKOLL = 'Mailprotokoll.txt';
 const SICHERUNGEN = 'Sicherungen Server';
-const VERSION = 15;
+const VERSION = 16;
 const MAIL_TAGESLIMIT = 30;         // Versand von Rechnungen/Angeboten an Kunden je Tag
 const DATEV_TAGESLIMIT = 150;       // Versand an DATEV Upload Mail je Tag
 const DATEV_ABSENDER = 'vertrieb@' + DOMAIN;
@@ -243,9 +250,10 @@ function sammeln() { const lock = LockService.getScriptLock(); if (!lock.tryLock
 function sammelnIntern(melden) {
   const liste = register(), bekannt = new Set(liste.map(x => x.msg));
   const kw = '{subject:rechnung subject:invoice subject:receipt subject:quittung subject:beleg subject:bill subject:gutschrift subject:zahlungsbeleg subject:"your order" filename:rechnung filename:invoice filename:receipt filename:quittung}';
+  const kwText = '{rechnung invoice receipt quittung gutschrift zahlungsbeleg}'; // ab v16: Stichwort auch im Mailtext (nur mit Anhang)
   const an = POSTFAECHER.map(p => 'to:' + p + '@' + DOMAIN);
   // Ab v15: zusätzlich ALLE Mails im Konto (admin@, Aliase, Bcc, Weiterleitungen) mit Anhang + Rechnungs-Stichwort; Feinprüfung in postfachVon().
-  const q = 'after:' + abDatum().replace(/-/g, '/') + ' -in:trash -in:spam -in:chats (' + an[0] + ' OR ((' + an.slice(1).join(' OR ') + ') ' + kw + ' -from:' + DOMAIN + ') OR (has:attachment ' + kw + ' -in:sent))';
+  const q = 'after:' + abDatum().replace(/-/g, '/') + ' -in:trash -in:spam -in:chats (' + an[0] + ' OR ((' + an.slice(1).join(' OR ') + ') ' + kw + ' -from:' + DOMAIN + ') OR (has:attachment ' + kw + ' -in:sent) OR (has:attachment ' + kwText + ' -in:sent -from:' + DOMAIN + '))';
   const threads = [], neu = [], tz = 'Europe/Berlin';
   for (let s = 0; s < 500; s += 100) { const t = GmailApp.search(q, s, 100); threads.push(...t); if (t.length < 100) break; }
   const label = lbl('KUHTIQ Belege/Zu prüfen'), ign = ignorierListe();
@@ -258,6 +266,7 @@ function sammelnIntern(melden) {
       if (!pf) continue;
       const von = m.getFrom(), lief = (eigen(von) && lieferantWeitergeleitet(m.getPlainBody())) || lieferant(von), dat = Utilities.formatDate(m.getDate(), tz, 'yyyy-MM-dd');
       let atts = m.getAttachments({ includeInlineImages: false }).filter(a => /pdf|xml/i.test(a.getContentType()) || /\.(pdf|xml)$/i.test(a.getName()) || (pf !== ADMIN_POSTFACH && /image\/(jpe?g|png)/i.test(a.getContentType()) && a.getSize() > 30000));
+      if (pf === ADMIN_POSTFACH) atts = atts.filter(a => !KEIN_BELEG_RE.test(a.getName()));
       let blobs = atts.map(a => a.copyBlob().setName(a.getName()));
       if (!blobs.length) blobs = [Utilities.newBlob('<html><head><meta charset="utf-8"></head><body><p style="font:12px Arial;color:#555">Von: ' + esc(von) + '<br>An: ' + esc(m.getTo()) + '<br>Datum: ' + m.getDate() + '<br>Betreff: ' + esc(m.getSubject()) + '</p><hr>' + m.getBody() + '</body></html>', 'text/html', 'mail.html').getAs('application/pdf').setName('E-Mail ' + m.getSubject() + '.pdf')];
       const text = m.getSubject() + '\n' + m.getPlainBody(), bet = betragRaten(text), rnr = rnrRaten(text);
@@ -299,9 +308,18 @@ function postfachVon(m) {
     if (POSTFAECHER.concat([ADMIN_POSTFACH]).some(p => von.includes(p + '@' + DOMAIN))) return null;
     if (!/^\s*(wg|fwd?|fw|aw:\s*wg)\s*:/i.test(m.getSubject()) || !lieferantWeitergeleitet(m.getPlainBody())) return null;
   }
-  const pdfXml = m.getAttachments({ includeInlineImages: false }).filter(a => /pdf|xml/i.test(a.getContentType()) || /\.(pdf|xml)$/i.test(a.getName()));
+  // Ab v16: Steuerberater nur mit „Rechnung Nr“ im Betreff; Angebot/Proforma/Commercial-Invoice-Anhänge zählen nicht.
+  if (steuerberaterListe().some(w => von.includes(w)) && !STB_RECHNUNG_RE.test(m.getSubject())) return null;
+  const pdfXml = m.getAttachments({ includeInlineImages: false }).filter(a => (/pdf|xml/i.test(a.getContentType()) || /\.(pdf|xml)$/i.test(a.getName())) && !KEIN_BELEG_RE.test(a.getName()));
   if (!pdfXml.length) return null;
-  return (RECHNUNG_RE.test(m.getSubject()) || pdfXml.some(a => RECHNUNG_RE.test(a.getName()))) ? ADMIN_POSTFACH : null;
+  if (RECHNUNG_RE.test(m.getSubject()) || pdfXml.some(a => RECHNUNG_RE.test(a.getName()))) return ADMIN_POSTFACH;
+  // Ab v16: Stichwort nur im Mailtext – nie bei eigenen Adressen (auch nicht weitergeleitet), nie bei Angebot/Proforma im Betreff.
+  if (von.includes('@' + DOMAIN) || KEIN_BELEG_RE.test(m.getSubject())) return null;
+  return RECHNUNG_TEXT_RE.test(m.getPlainBody()) ? ADMIN_POSTFACH : null;
+}
+function steuerberaterListe() {
+  try { const p = PropertiesService.getScriptProperties().getProperty('gmail:steuerberater'); if (p) return JSON.parse(p).map(w => String(w).toLowerCase()).filter(Boolean); } catch (x) { }
+  return STEUERBERATER_STD;
 }
 function privatRegeln() { try { const p = PropertiesService.getScriptProperties().getProperty('gmail:privat'); if (p) return JSON.parse(p); } catch (x) { } return PRIVAT_STD; }
 // Ab v14: Mails privater Absender (z. B. IONOS) – auch alte – mit eigenem Label versehen, Postfach-Labels ab, gelesen, archiviert (höchstens n Verläufe je Lauf).
