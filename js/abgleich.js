@@ -6,7 +6,7 @@ const SYNC = { state: 'aus', last: null, err: '', busy: null, timer: null };
 const srvOk = () => !!(SRV && SRV.url && SRV.key);
 const stripSaved = d => { const c = { ...d }; delete c.savedAt; return c; };
 const stj = o => JSON.stringify(o);
-function codeLesen(t) { t = String(t || '').trim(); const k = t.match(/^([A-Za-z0-9_-]{30,})\.([A-Za-z0-9]{20,})$/); if (k) return { url: 'https://script.google.com/macros/s/' + k[1] + '/exec', key: k[2] }; const m = t.match(/^(https:\/\/script\.google\.com\/[^\s#]+\/exec)#([A-Za-z0-9]{20,})$/); return m ? { url: m[1], key: m[2] } : null; }
+function codeLesen(t) { t = String(t || '').trim(); const vl = t.match(/#verbinden=(.+)$/); if (vl) { try { t = decodeURIComponent(vl[1]).trim(); } catch { return null; } } const k = t.match(/^([A-Za-z0-9_-]{30,})\.([A-Za-z0-9]{20,})$/); if (k) return { url: 'https://script.google.com/macros/s/' + k[1] + '/exec', key: k[2] }; const m = t.match(/^(https:\/\/script\.google\.com\/[^\s#]+\/exec)#([A-Za-z0-9]{20,})$/); return m ? { url: m[1], key: m[2] } : null; }
 const codeVon = c => c.url + '#' + c.key;
 async function srv(cmd, data = {}) {
   let r;
