@@ -196,6 +196,9 @@ def main():
     print('12. App-Sperre (tests/sperre.py: Passwort, Zeitsperre, Face ID/Windows Hello, Zurücksetzen)')
     import sperre
     sperre.main(einzeln=False)
+    print('13. Gerätespeicher (tests/speicher.py: Neuöffnen behält Verbindung + Daten, Lesefehler überschreiben nichts)')
+    import speicher
+    speicher.main(einzeln=False)
     print()
     if FEHLER:
         print(f'{len(FEHLER)} Fehler.')

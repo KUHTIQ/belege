@@ -105,7 +105,7 @@ document.addEventListener('click', async e => {
       case 'srv-url': { const u = $('#srvurl').value.trim().replace(/[?#].*$/, ''); if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(u)) return toast('Bitte die Web-App-URL einfügen (endet auf /exec).', true); const k = await kvGet('serverKeyNeu'); if (!k) return toast('Bitte zuerst den Server-Code kopieren (Schritt 2).', true); return srvVerbinden(u + '#' + k); }
       case 'gs-kopieren': { try { await navigator.clipboard.writeText(await serverCode()); toast('Server-Code kopiert – jetzt im Apps-Script-Editor einfügen.'); } catch { toast('Kopieren nicht möglich – bitte am PC in Chrome/Edge versuchen.', true); } return; }
       case 'link-kopieren': { try { await navigator.clipboard.writeText(geraeteLink()); toast('Link kopiert.'); } catch { toast('Kopieren nicht möglich – Link bitte markieren und kopieren.', true); } return; }
-      case 'srv-trennen': { if (!confirm('Dieses Gerät vom Abgleich trennen? Die Daten bleiben auf dem Gerät und in Google Drive erhalten.')) return; SRV = null; await kvSet('server', null); await kvSet('syncBase', null); SYNC.state = 'aus'; route(); renderSync(); return; }
+      case 'srv-trennen': { if (!confirm('Dieses Gerät vom Abgleich trennen? Die Daten bleiben auf dem Gerät und in Google Drive erhalten.')) return; SRV = null; await srvSpeichern(null); await kvSet('syncBase', null); SYNC.state = 'aus'; route(); renderSync(); return; }
       case 'new': { const b = newBeleg(btn.dataset.art); await save(); location.hash = '#/beleg/' + b.id; setTimeout(() => $('#kq')?.focus(), 50); return; }
       case 'kunde-new': return kundeForm(null);
       case 'artikel-new': return artikelForm(null);

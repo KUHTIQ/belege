@@ -43,6 +43,13 @@ function syncNow() {
   SYNC.busy = (async () => {
     try {
       SYNC.state = 'laeuft'; renderSync();
+      // Ab 1.26.2: Gerätedaten beim Start nicht lesbar → erst nachlesen; klappt es nicht, nur die Server-Daten anzeigen (nichts löschen, nichts hochladen)
+      await leseFehlerBeheben();
+      if (DB.leseFehler) {
+        const g = await srv('get', { pfad: [DATAFILE] });
+        if (g.data) { DB.data = migrate(JSON.parse(g.data)); if (CUR) CUR = belegById(CUR.id) || CUR; route(); }
+        SYNC.state = 'fehler'; SYNC.err = 'Gerätespeicher nicht lesbar – Server-Daten angezeigt, Änderungen werden nicht gespeichert. Bitte App neu öffnen.'; return false;
+      }
       let merged, loc;
       for (let versuch = 0; ; versuch++) {
         loc = JSON.parse(stj(DB.data));
@@ -95,7 +102,7 @@ async function srvVerbinden(code) {
   const c = codeLesen(code);
   if (!c) return toast('Das ist kein gültiger Verbindungscode. Er sieht so aus: https://script.google.com/…/exec#Schlüssel', true);
   const alt = SRV; SRV = c;
-  try { const j = await srv('ping'); if (!/@kuhtiq\.de$/i.test(String(j.konto || '')) && !confirm('Achtung: Dieser Server gehört zum Google-Konto „' + (j.konto || 'unbekannt') + '“, nicht zu @kuhtiq.de. Trotzdem verbinden?')) throw new Error('abgebrochen'); await kvSet('server', c); toast('Verbunden mit Google Drive von ' + j.konto + '.'); route(); await syncNow(); }
+  try { const j = await srv('ping'); if (!/@kuhtiq\.de$/i.test(String(j.konto || '')) && !confirm('Achtung: Dieser Server gehört zum Google-Konto „' + (j.konto || 'unbekannt') + '“, nicht zu @kuhtiq.de. Trotzdem verbinden?')) throw new Error('abgebrochen'); await srvSpeichern(c); toast('Verbunden mit Google Drive von ' + j.konto + '.'); route(); await syncNow(); }
   catch (e) { SRV = alt; toast('Verbindung fehlgeschlagen: ' + e.message, true); }
 }
 async function verbindenAusHash() {

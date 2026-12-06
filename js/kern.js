@@ -1,7 +1,7 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 /* KUHTIQ Belege – Kern: Hilfen, Datenmodell, Speicher, Rechnen, Kunden, Nummern, Belege, Router, Modal, Combo-Suche. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
-const APPVERSION = '1.26.1';
+const APPVERSION = '1.26.2';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -106,9 +106,50 @@ const S = () => DB.data.settings;
 
 // ---------- Speicher: IndexedDB + OneDrive-Ordner ----------
 let _db;
-function idb() { return _db ||= new Promise((res, rej) => { const r = indexedDB.open('kuhtiq-belege', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
-async function kvGet(k) { const db = await idb(); return new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
-async function kvSet(k, v) { const db = await idb(); return new Promise((res, rej) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(v, k); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); }); }
+// Ab 1.26.2: robuster Gerätespeicher. iOS (Home-Bildschirm-App) verliert die IndexedDB-Verbindung z. B. während Face ID oder nach dem
+// Hintergrund („Connection to Indexed Database server lost“). Dann: Verbindung neu öffnen und den Zugriff bis zu 3× wiederholen.
+// Schreiben mit durability 'strict' (wirklich auf dem Speicher, bevor „fertig“ gemeldet wird). Diagnose in KV_DIAG (Einstellungen).
+const KV_DIAG = { fehler: [], geschrieben: {}, start: null };
+function kvFehler(wo, e) { KV_DIAG.fehler.push({ zeit: new Date().toISOString(), wo, text: String((e && (e.name + ': ' + e.message)) || e) }); if (KV_DIAG.fehler.length > 20) KV_DIAG.fehler.shift(); }
+function idbVergessen() { const alt = _db; _db = null; if (alt) alt.then(d => { try { d.close(); } catch { } }, () => { }); }
+function idb() {
+  return _db ||= new Promise((res, rej) => {
+    const r = indexedDB.open('kuhtiq-belege', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => { const db = r.result; db.onversionchange = () => { try { db.close(); } catch { } _db = null; }; db.onclose = () => { _db = null; }; res(db); };
+    r.onerror = () => { _db = null; rej(r.error); };
+    r.onblocked = () => kvFehler('öffnen', 'blockiert');
+  });
+}
+async function kvMitNeuversuch(wo, fn) {
+  for (let i = 0; ; i++) {
+    try { return await fn(await idb()); }
+    catch (e) { kvFehler(wo, e); if (i >= 2) throw e; idbVergessen(); await new Promise(r => setTimeout(r, 200 * (i + 1))); }
+  }
+}
+function kvGet(k) { return kvMitNeuversuch('lesen ' + k, db => new Promise((res, rej) => { const tx = db.transaction('kv'), q = tx.objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); tx.onabort = () => rej(tx.error || new Error('Lesen abgebrochen')); })); }
+async function leseFehlerBeheben() {
+  if (!DB.leseFehler) return;
+  let roh; try { roh = await kvGet('data'); } catch { return; }
+  DB.leseFehler = false; KV_DIAG.nachgelesen = new Date().toISOString();
+  if (roh && roh.savedAt && (!DB.data.savedAt || roh.savedAt > DB.data.savedAt)) { DB.data = migrate(roh); try { route(); } catch { } }
+}
+async function kvSet(k, v) {
+  if (k === 'data' && DB.leseFehler) { await leseFehlerBeheben(); if (DB.leseFehler) { kvFehler('schreiben data', 'übersprungen – Gerätedaten beim Start nicht lesbar'); return; } if (v !== DB.data) v = DB.data; }
+  return kvMitNeuversuch('schreiben ' + k, db => new Promise((res, rej) => {
+    let tx; try { tx = db.transaction('kv', 'readwrite', { durability: 'strict' }); } catch { tx = db.transaction('kv', 'readwrite'); }
+    tx.objectStore('kv').put(v, k);
+    tx.oncomplete = () => { KV_DIAG.geschrieben[k] = new Date().toISOString(); res(); };
+    tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('Speichern abgebrochen'));
+  }));
+}
+function kvSchluessel() { return kvMitNeuversuch('Schlüssel', db => new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').getAllKeys(); q.onsuccess = () => res(q.result || []); q.onerror = () => rej(q.error); })); }
+// Verbindung zum Server zusätzlich in localStorage spiegeln (gleiche Herkunft, gleicher Schutz wie IndexedDB) – falls iOS IndexedDB-Einträge verliert.
+const SRV_SPIEGEL = 'kuhtiq-server';
+function srvSpiegeln(c) { try { if (c && c.url && c.key) localStorage.setItem(SRV_SPIEGEL, JSON.stringify({ url: c.url, key: c.key })); else localStorage.removeItem(SRV_SPIEGEL); } catch { } }
+function srvSpiegelLesen() { try { const c = JSON.parse(localStorage.getItem(SRV_SPIEGEL) || 'null'); return c && typeof c.url === 'string' && /^https:\/\/script\.google\.com\//.test(c.url) && typeof c.key === 'string' && c.key.length >= 8 ? c : null; } catch { return null; } }
+async function srvSpeichern(c) { srvSpiegeln(c); await kvSet('server', c || null); }
+let startFertig; const startBereit = new Promise(r => startFertig = r);
 
 const FS = { handle: null, ok: false, supported: 'showDirectoryPicker' in window, error: '' };
 async function writePath(parts, content) {
@@ -340,4 +381,18 @@ async function speicherAnzeigen() {
   try { if (navigator.storage && navigator.storage.estimate) gesamt = (await navigator.storage.estimate()).usage; } catch { }
   if (!document.getElementById('speicher')) return;
   el.innerHTML = `App-Dateien: <b>${mb(app)}</b> · Daten: <b>${mb(daten)}</b>${gesamt != null ? ` · insgesamt laut Browser: <b>${mb(gesamt)}</b>` : ''}`;
+  speicherDiagnose();
+}
+// Ab 1.26.2: Diagnose für den Gerätespeicher (zeigt keine Inhalte, keine Schlüssel – nur welche Einträge da sind und was beim Start passiert ist)
+async function speicherDiagnose() {
+  const el = document.getElementById('kvdiag'); if (!el) return;
+  let keys = '–', persist = '–';
+  try { keys = (await kvSchluessel()).map(String).filter(k => /^[\w-]{1,30}$/.test(k)).sort().join(', ') || 'keine'; } catch (e) { keys = 'nicht lesbar (' + (e && e.name || 'Fehler') + ')'; }
+  try { persist = navigator.storage && navigator.storage.persisted ? ((await navigator.storage.persisted()) ? 'ja' : 'nein') : 'unbekannt'; } catch { }
+  const st = KV_DIAG.start || {}, zeit = t => t ? new Date(t).toLocaleString('de-DE') : '–';
+  const g = Object.keys(KV_DIAG.geschrieben).sort().map(k => esc(k) + ' ' + esc(zeit(KV_DIAG.geschrieben[k]).slice(-8))).join(' · ') || 'noch nichts';
+  if (!document.getElementById('kvdiag')) return;
+  el.innerHTML = `<p style="margin-top:0">Gespeicherte Einträge: <b>${esc(keys)}</b><br>Beim Start (${esc(zeit(st.zeit))}): Daten ${esc(st.daten || '–')}, Verbindung ${esc(st.server || '–')}<br>
+    Speicher dauerhaft geschützt: <b>${esc(persist)}</b> · Verbindung gespiegelt: <b>${srvSpiegelLesen() ? 'ja' : 'nein'}</b><br>Zuletzt gespeichert: ${g}</p>
+    ${KV_DIAG.fehler.length ? `<p class="small" style="margin-bottom:0">Speicherfehler: ${KV_DIAG.fehler.slice(-5).map(f => esc(zeit(f.zeit).slice(-8) + ' ' + f.wo + ': ' + f.text)).join('<br>')}</p>` : '<p class="small muted" style="margin-bottom:0">Keine Speicherfehler seit dem Öffnen.</p>'}`;
 }

@@ -90,7 +90,8 @@ async function spSperren(bioSofort) {
   try { SPERRE.cfg = (await kvGet('sperre')) || null; } catch { SPERRE.cfg = null; }
   if (!SPERRE.cfg || !SPERRE.cfg.hash) return spZeigen(spEinrichtenHtml(await spBioMoeglich()));
   spZeigen(spEntsperrenHtml());
-  if (bioSofort && SPERRE.cfg.bio) spBioVersuch(true);
+  // Face ID erst, wenn die App ihre Daten gelesen hat (iOS kappt während Face ID die Speicherverbindung)
+  if (bioSofort && SPERRE.cfg.bio) startBereit.then(() => { if (SPERRE.zu) spBioVersuch(true); });
 }
 function spOeffnen() {
   SPERRE.zu = false; spOffenMerken();
@@ -146,7 +147,7 @@ let spLetzte = 0;
 function spAktiv() { if (SPERRE.zu) return; const j = Date.now(); if (j - spLetzte > 5000) { spLetzte = j; spOffenMerken(); } }
 function spPruefen() { if (!SPERRE.zu && !spNochOffen()) spSperren(!document.hidden); }
 ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(t => document.addEventListener(t, spAktiv, { capture: true, passive: true }));
-document.addEventListener('visibilitychange', () => { if (document.hidden) { if (!SPERRE.zu) spOffenMerken(); } else spPruefen(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { if (!SPERRE.zu) spOffenMerken(); } else { spPruefen(); leseFehlerBeheben(); } });
 window.addEventListener('focus', spPruefen);
 setInterval(spPruefen, 20000);
 // Sofort beim Laden: gesperrt, außer dieses Fenster wurde eben erst entsperrt (z. B. Neuladen nach App-Update)
