@@ -6,6 +6,7 @@ P3  Automatisch sperren nach Zeit ohne Nutzung; Wartezeit nach 5 Fehlversuchen.
 P4  Einstellungen: Passwort ändern (altes Passwort nötig), Sperrzeit.
 P5  Face ID / Windows Hello (virtueller Geräte-Authentifikator): einschalten, entsperren, ohne Personenprüfung abgelehnt.
 P6  Passwort vergessen: Gerät zurücksetzen löscht nur dieses Gerät, danach Einrichten.
+P7  Verbindungslink bei aktiver Sperre: gemerkt (nicht gespeichert, aus der Adresse entfernt), erst nach dem Entsperren verbunden; Umstellen fragt nach.
 """
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -113,6 +114,40 @@ def main(einzeln=True):
         ok(p.evaluate("(async () => { const b = SPERRE.cfg.bio; SPERRE.cfg.bio = Object.assign({}, b, { id: btoa('x'.repeat(16)) }); try { return await spBioPruefen(); } catch (e) { return 'fehler'; } finally { SPERRE.cfg.bio = b; } })()") in (False, 'fehler'), 'fremder Geräte-Schlüssel entsperrt nicht')
         p.fill('#sperre input[name=pw]', 'Neu-2026!'); p.click('#sperre button[type=submit]')
         p.wait_for_function('!document.documentElement.classList.contains("gesperrt")', timeout=8000)
+
+        print('P7 Verbindungslink hinter der Sperre')
+        aufrufe = []
+        def fake(route):
+            import json
+            body = json.loads(route.request.post_data or '{}'); aufrufe.append((route.request.url, body.get('cmd')))
+            antw = {'ok': True, 'konto': 'admin@kuhtiq.de', 'version': 18} if body.get('cmd') == 'ping' else {'ok': True, 'fehlt': True}
+            route.fulfill(status=200, content_type='application/json', body=json.dumps(antw))
+        ctx.route('https://script.google.com/macros/s/**', fake)
+        id1, k1 = 'A' * 40, 'Schluessel1Schluessel1ab'
+        q = ctx.new_page(); q.errors = []; q.on('pageerror', lambda e: q.errors.append(str(e))); q.on('dialog', lambda d: d.accept())
+        q.goto(base + 'index.html#verbinden=' + id1 + '.' + k1); warte_sperre(q, 'Gesperrt'); q.wait_for_timeout(1500)
+        ok(gesperrt(q), 'mit Link geöffnet: trotzdem gesperrt')
+        ok(k1 not in q.evaluate('location.href'), 'Schlüssel sofort aus der Adresse entfernt')
+        ok(q.evaluate("kvGet('server').then(s => JSON.stringify(s || null))").find(k1) < 0 and not aufrufe, 'vor dem Entsperren nichts verbunden, kein Serveraufruf')
+        ok(k1 not in q.evaluate("JSON.stringify(sessionStorage) + JSON.stringify(localStorage)"), 'wartender Link nirgends gespeichert (nur Arbeitsspeicher)')
+        q.fill('#sperre input[name=pw]', 'Neu-2026!'); q.click('#sperre button[type=submit]')
+        q.wait_for_function('!document.documentElement.classList.contains("gesperrt")', timeout=8000)
+        q.wait_for_function('(k) => SRV && SRV.key === k', arg=k1, timeout=8000)
+        ok(q.evaluate("kvGet('server').then(s => s && s.key)") == k1, 'nach dem Entsperren verbunden und gespeichert')
+        ok(any(c == 'ping' and id1 in u for u, c in aufrufe), 'Server vor dem Verbinden geprüft (ping)')
+        q.close()
+        id2, k2 = 'B' * 40, 'Schluessel2Schluessel2cd'
+        fragen = []
+        r = ctx.new_page(); r.errors = []; r.on('pageerror', lambda e: r.errors.append(str(e)))
+        r.on('dialog', lambda d: (fragen.append(d.message), d.dismiss()))
+        r.goto(base + 'index.html#verbinden=' + id2 + '.' + k2); warte_sperre(r, 'Gesperrt'); r.wait_for_timeout(800)
+        ok(not fragen, 'keine Rückfrage hinter der Sperre')
+        r.fill('#sperre input[name=pw]', 'Neu-2026!'); r.click('#sperre button[type=submit]')
+        r.wait_for_function('!document.documentElement.classList.contains("gesperrt")', timeout=8000); r.wait_for_timeout(1500)
+        ok(any('schon mit einem Server verbunden' in f for f in fragen), 'Umstellen auf anderen Server fragt nach dem Entsperren nach')
+        ok(r.evaluate("kvGet('server').then(s => s && s.key)") == k1, 'abgelehnt → bisherige Verbindung bleibt')
+        ok(not q.errors and not r.errors, 'keine Skriptfehler (P7) ' + '; '.join(q.errors + r.errors))
+        r.close(); ctx.unroute('https://script.google.com/macros/s/**')
 
         print('P6 Passwort vergessen')
         p.evaluate("kvSet('server', { url: 'https://script.google.com/macros/s/TEST/exec', key: 'x'.repeat(24) })")

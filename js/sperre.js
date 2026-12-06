@@ -97,6 +97,7 @@ function spOeffnen() {
   SPERRE.zu = false; spOffenMerken();
   if (SPERRE.el) { SPERRE.el.hidden = true; SPERRE.el.innerHTML = ''; }
   document.documentElement.classList.remove('gesperrt');
+  if (typeof verbindenWeiter === 'function') startBereit.then(verbindenWeiter); // wartender Verbindungslink (ab 1.28.1)
 }
 async function spBioVersuch(still) {
   try { if (await spBioPruefen()) { SPERRE.cfg.fehl = 0; await spCfgSpeichern(); return spOeffnen(); } if (!still) spMeldung('Nicht erkannt – bitte Passwort eingeben.'); }

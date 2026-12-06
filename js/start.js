@@ -31,8 +31,7 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   KV_DIAG.start = { zeit: new Date().toISOString(), daten: gelesen ? (roh ? 'gelesen' : 'leer (neu angelegt)') : 'Lesefehler', server: srvGelesen ? (KV_DIAG.ausSpiegel ? 'aus Spiegel wiederhergestellt' : SRV ? 'gelesen' : 'keine') : 'Lesefehler' + (SRV ? ' – aus Spiegel' : '') };
   startFertig();
   try { if (navigator.storage && navigator.storage.persist && !(await navigator.storage.persisted())) KV_DIAG.persist = await navigator.storage.persist(); else KV_DIAG.persist = true; } catch { }
-  const vm = location.hash.match(/^#verbinden=(.+)$/);
-  if (vm) { history.replaceState(null, '', location.pathname + '#/uebersicht'); const c = codeLesen(decodeURIComponent(vm[1])); const anders = c && SRV && SRV.url && (SRV.url !== c.url || SRV.key !== c.key); if (c && anders && !confirm('Dieses Gerät ist schon mit einem Server verbunden.\n\nWirklich auf den Server aus diesem Link umstellen? Nur bestätigen, wenn du den Link selbst unter Einstellungen › Abgleich erzeugt hast – ein fremder Link könnte deine Daten zu einem anderen Konto schicken.')) toast('Verbindungslink nicht übernommen – bisherige Verbindung bleibt.'); else if (c) { SRV = c; await srvSpeichern(c); await kvSet('syncBase', null); toast('Gerät verbunden – Daten werden abgeglichen …'); } else toast('Der Verbindungslink ist ungültig.', true); }
+  if (/^#verbinden=/.test(location.hash)) await verbindenAusHash(); // bei aktiver Sperre: erst nach dem Entsperren (sperre.js › spOeffnen)
   try { await folderInit(); } catch (e) { toast('OneDrive-Ordner nicht lesbar: ' + e.message, true); }
   renderStorage(); route();
   renderSync(); gisLaden().catch(() => { });

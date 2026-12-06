@@ -8,9 +8,9 @@ const stripSaved = d => { const c = { ...d }; delete c.savedAt; return c; };
 const stj = o => JSON.stringify(o);
 function codeLesen(t) { t = String(t || '').trim(); const vl = t.match(/#verbinden=(.+)$/); if (vl) { try { t = decodeURIComponent(vl[1]).trim(); } catch { return null; } } const k = t.match(/^([A-Za-z0-9_-]{30,})\.([A-Za-z0-9]{20,})$/); if (k) return { url: 'https://script.google.com/macros/s/' + k[1] + '/exec', key: k[2] }; const m = t.match(/^(https:\/\/script\.google\.com\/[^\s#]+\/exec)#([A-Za-z0-9]{20,})$/); return m ? { url: m[1], key: m[2] } : null; }
 const codeVon = c => c.url + '#' + c.key;
-async function srv(cmd, data = {}) {
+async function srv(cmd, data = {}, ziel = SRV) {
   let r;
-  try { r = await fetch(SRV.url, { method: 'POST', body: JSON.stringify({ ...data, cmd, key: SRV.key }) }); } catch (e) { throw new Error(navigator.onLine === false ? 'Keine Internetverbindung' : 'Server nicht erreichbar'); }
+  try { r = await fetch(ziel.url, { method: 'POST', body: JSON.stringify({ ...data, cmd, key: ziel.key }) }); } catch (e) { throw new Error(navigator.onLine === false ? 'Keine Internetverbindung' : 'Server nicht erreichbar'); }
   let j; try { j = await r.json(); } catch { throw new Error('Server antwortet nicht richtig (Web-App für „Jeder“ freigegeben?)'); }
   if (!j.ok && !j.konflikt) throw new Error(j.err || 'Unbekannter Serverfehler');
   return j;
@@ -101,18 +101,31 @@ async function pdfsNachDrive() {
 async function srvVerbinden(code) {
   const c = codeLesen(code);
   if (!c) return toast('Das ist kein gültiger Verbindungscode. Er sieht so aus: https://script.google.com/…/exec#Schlüssel', true);
-  const alt = SRV; SRV = c;
-  try { const j = await srv('ping'); if (!/@kuhtiq\.de$/i.test(String(j.konto || '')) && !confirm('Achtung: Dieser Server gehört zum Google-Konto „' + (j.konto || 'unbekannt') + '“, nicht zu @kuhtiq.de. Trotzdem verbinden?')) throw new Error('abgebrochen'); await srvSpeichern(c); toast('Verbunden mit Google Drive von ' + j.konto + '.'); route(); await syncNow(); }
-  catch (e) { SRV = alt; toast('Verbindung fehlgeschlagen: ' + e.message, true); }
+  // Ab 1.28.1: erst prüfen, dann umstellen – bis dahin läuft kein Abgleich gegen den neuen Server.
+  try { const j = await srv('ping', {}, c); if (!/@kuhtiq\.de$/i.test(String(j.konto || '')) && !confirm('Achtung: Dieser Server gehört zum Google-Konto „' + (j.konto || 'unbekannt') + '“, nicht zu @kuhtiq.de. Trotzdem verbinden?')) throw new Error('abgebrochen'); SRV = c; await srvSpeichern(c); toast('Verbunden mit Google Drive von ' + j.konto + '.'); route(); await syncNow(); }
+  catch (e) { toast('Verbindung fehlgeschlagen: ' + e.message, true); }
 }
+// Verbindungslink (#verbinden=…). Ab 1.28.1: bei aktiver App-Sperre nur im Arbeitsspeicher merken (nie gespeichert, sofort aus der Adresse entfernt)
+// und erst nach dem Entsperren verarbeiten – vorher ging er hinter der Sperre verloren.
+let VERBINDEN_WARTET = null;
 async function verbindenAusHash() {
   const vm = location.hash.match(/^#verbinden=(.+)$/); if (!vm) return;
   history.replaceState(null, '', location.pathname + '#/einstellungen');
-  const c = codeLesen(decodeURIComponent(vm[1]));
+  VERBINDEN_WARTET = vm[1];
+  if (typeof SPERRE !== 'undefined' && SPERRE.zu) { toast('Verbindungslink erkannt – bitte zuerst entsperren.'); return route(); }
+  await verbindenWeiter();
+}
+async function verbindenWeiter() {
+  if (!VERBINDEN_WARTET || (typeof SPERRE !== 'undefined' && SPERRE.zu)) return;
+  const roh = VERBINDEN_WARTET; VERBINDEN_WARTET = null;
+  let c = null; try { c = codeLesen(decodeURIComponent(roh)); } catch { }
   if (!c) { toast('Der Verbindungslink ist ungültig.', true); return route(); }
-  if (srvOk() && (SRV.url !== c.url || SRV.key !== c.key) && !confirm('Dieses Gerät ist schon mit einem Server verbunden.\n\nWirklich auf den Server aus diesem Link umstellen? Nur bestätigen, wenn du den Link selbst erzeugt hast.')) return route();
-  if (!srvOk() || SRV.url !== c.url || SRV.key !== c.key) await kvSet('syncBase', null);
+  if (srvOk() && SRV.url === c.url && SRV.key === c.key) { toast('Dieses Gerät ist schon mit diesem Server verbunden.'); return route(); }
+  if (srvOk() && !confirm('Dieses Gerät ist schon mit einem Server verbunden.\n\nWirklich auf den Server aus diesem Link umstellen? Nur bestätigen, wenn du den Link selbst unter Einstellungen › Abgleich erzeugt hast – ein fremder Link könnte deine Daten zu einem anderen Konto schicken.')) { toast('Verbindungslink nicht übernommen – bisherige Verbindung bleibt.'); return route(); }
+  const altBase = await kvGet('syncBase').catch(() => null);
+  await kvSet('syncBase', null);
   await srvVerbinden(codeVon(c));
+  if (!srvOk() || SRV.url !== c.url || SRV.key !== c.key) await kvSet('syncBase', altBase).catch(() => { }); // abgebrochen/fehlgeschlagen → alter Stand bleibt
 }
 function neuerSchluessel() { const a = new Uint8Array(24); crypto.getRandomValues(a); return Array.from(a, x => 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[x % 57]).join(''); }
 async function serverCode() { let k = await kvGet('serverKeyNeu'); if (!k) { k = neuerSchluessel(); await kvSet('serverKeyNeu', k); } const r = await fetch('server/server.gs', { cache: 'no-cache' }); if (!r.ok) throw new Error('Server-Code nicht ladbar (' + r.status + ')'); return (await r.text()).replace('__KEY__', k); }
