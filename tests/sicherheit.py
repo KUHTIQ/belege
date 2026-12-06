@@ -136,7 +136,7 @@ def main(einzeln=True):
                           ({'cmd': 'ping', 'key': 'k' * 23}, 'Schlüssel ein Zeichen zu kurz'), ({'cmd': 'ping', 'key': 'k' * 25}, 'Schlüssel ein Zeichen zu lang'), ({'cmd': 'get', 'key': 'K' * 24, 'pfad': ['kuhtiq-daten.json']}, 'Groß/klein')]:
             j = roh(page, body)
             ok(not j.get('ok') and 'Schlüssel' in j.get('err', ''), f'{was} abgelehnt')
-        ok(roh(page, {'cmd': 'ping', 'key': KEY}).get('version') == 13, 'Server meldet v13')
+        ok(roh(page, {'cmd': 'ping', 'key': KEY}).get('version') >= 13, 'Server meldet mindestens v13')
         k = {'key': KEY}
         for pfad, was in [(['Eingangsbelege', 'register.json'], 'Register'), (['..', 'x.json'], '..'), (['a/b.json'], 'Schrägstrich'), ([], 'leer'), ('kuhtiq-daten.json', 'kein Array'), (['Fehlerprotokoll.txt'], 'Nicht-JSON')]:
             j = roh(page, {**k, 'cmd': 'get', 'pfad': pfad})

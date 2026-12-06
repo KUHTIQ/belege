@@ -30,15 +30,15 @@
     };
   }
   function thread(id) {
-    const t = ST.threads[id] || (ST.threads[id] = { labels: new Set(), archiviert: false });
-    return { getId: () => id, addLabel: l => t.labels.add(l.name), removeLabel: l => t.labels.delete(l.name), moveToArchive: () => { t.archiviert = true; }, moveToInbox: () => { t.archiviert = false; } };
+    const t = ST.threads[id] || (ST.threads[id] = { labels: new Set(), archiviert: false, gelesen: false, gelesenMsg: new Set() });
+    return { getId: () => id, addLabel: l => t.labels.add(l.name), removeLabel: l => t.labels.delete(l.name), moveToArchive: () => { t.archiviert = true; }, moveToInbox: () => { t.archiviert = false; }, markRead: () => { t.gelesen = true; } };
   }
   const lbl = n => ({ name: n, getName: () => n });
   const zwei = n => String(n).padStart(2, '0');
   const google = {
     DriveApp: { getRootFolder: () => ordner(''), getFileById: datei },
     Drive: { Files: { create: () => { throw new Error('keine Texterkennung im Test'); } } },
-    GmailApp: { getMessageById: m => ({ getThread: () => thread(ST.msgThread[m] || 't-' + m), getSubject: () => '', getPlainBody: () => '' }), getUserLabelByName: n => ST.labels.has(n) ? lbl(n) : null, createLabel: n => { ST.labels.add(n); return lbl(n); }, search: () => [], getAliases: () => ST.aliases.slice(), sendEmail: (an, betreff, text, o) => { ST.mails.push({ an, betreff, text, o: o || {} }); } },
+    GmailApp: { getMessageById: m => ({ getThread: () => thread(ST.msgThread[m] || 't-' + m), markRead: () => { thread(ST.msgThread[m] || 't-' + m); ST.threads[ST.msgThread[m] || 't-' + m].gelesenMsg.add(m); }, getSubject: () => '', getPlainBody: () => '' }), getUserLabelByName: n => ST.labels.has(n) ? lbl(n) : null, createLabel: n => { ST.labels.add(n); return lbl(n); }, search: () => [], getAliases: () => ST.aliases.slice(), sendEmail: (an, betreff, text, o) => { ST.mails.push({ an, betreff, text, o: o || {} }); } },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in ST.props ? ST.props[k] : null), setProperty: (k, v) => { ST.props[k] = String(v); }, getProperties: () => ({ ...ST.props }) }) },
     LockService: { getScriptLock: () => ({ waitLock: () => { }, tryLock: () => true, releaseLock: () => { } }) },
     CacheService: { getScriptCache: () => ({ get: k => (k in ST.cache ? ST.cache[k] : null), put: (k, v) => { ST.cache[k] = String(v); } }) },
@@ -55,10 +55,10 @@
   const namen = Object.keys(google);
   let CODE = '';
   // Testanteile: OCR-Text kommt aus ST.pdfText (statt Google-Texterkennung)
-  const ZUSATZ = '\nfunction pdfText(id) { return (__ST.pdfText[id] || ""); }\nreturn { doPost: doPost };';
+  const ZUSATZ = '\nfunction pdfText(id) { return (__ST.pdfText[id] || ""); }\nreturn { doPost: doPost, gmailNachholen: gmailNachholen };';
+  const laden = () => new Function(...namen, '__ST', CODE + ZUSATZ)(...namen.map(n => google[n]), ST);
   function aufruf(body) {
-    const fn = new Function(...namen, '__ST', CODE + ZUSATZ);
-    const s = fn(...namen.map(n => google[n]), ST);
+    const s = laden();
     return JSON.parse(s.doPost({ postData: { contents: body } })._t);
   }
   const echt = window.fetch.bind(window);
@@ -90,6 +90,9 @@
     register() { const k = Object.keys(ST.dateien).find(x => ST.dateien[x].ordner === 'KUHTIQ Belege/Eingangsbelege' && ST.dateien[x].name === 'register.json'); return k ? JSON.parse(new TextDecoder().decode(ST.dateien[k].bytes)) : []; },
     ordnerVon(id) { const e = this.register().find(x => x.id === id); return e ? ST.dateien[e.datei].ordner.replace('KUHTIQ Belege/Eingangsbelege/', '') : null; },
     labels(threadId) { return [...((ST.threads[threadId] || {}).labels || [])].sort(); },
-    archiviert(threadId) { return !!(ST.threads[threadId] || {}).archiviert; }
+    archiviert(threadId) { return !!(ST.threads[threadId] || {}).archiviert; },
+    gelesen(threadId) { return !!(ST.threads[threadId] || {}).gelesen; },
+    gelesenMsg(threadId, m) { const t = ST.threads[threadId]; return !!(t && (t.gelesen || t.gelesenMsg.has(m))); },
+    nachholen() { return laden().gmailNachholen(15); }
   };
 })();

@@ -182,7 +182,7 @@ def main():
     FEHLER.extend(korrektur.main(einzeln=False))
     print('11. Sicherheit (tests/sicherheit.py: CSP, XSS, Server-Grenzen, DATEV, Wochenabschluss, Exporte)')
     import sicherheit
-    sicherheit.main(einzeln=False)
+    FEHLER.extend(sicherheit.main(einzeln=False) or [])
     print()
     if FEHLER:
         print(f'{len(FEHLER)} Fehler.')

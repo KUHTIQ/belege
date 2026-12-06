@@ -102,7 +102,7 @@ class App:
 
     def zustand(self, id):
         return self.js('''(id) => { const e = EIN.liste.find(x => x.id === id), r = GsAttrappe.register().find(x => x.id === id);
-          return { app: e, srv: r, ordner: GsAttrappe.ordnerVon(id), labels: GsAttrappe.labels(r.thread), archiviert: GsAttrappe.archiviert(r.thread),
+          return { app: e, srv: r, ordner: GsAttrappe.ordnerVon(id), labels: GsAttrappe.labels(r.thread), archiviert: GsAttrappe.archiviert(r.thread), gelesen: GsAttrappe.gelesen(r.thread),
             zuZahlen: zOffen().some(x => x.id === id), pfad: (einPfad(e) || []).join('/'), fehlend: HZ.fehlend,
             kontoabgleich: e.status !== 'aussortiert' && e.status !== 'eigen' && istBeleg(e) }; }''', id)
 
@@ -165,6 +165,7 @@ def pruefen_ziel(a, id, start, ziel, info, weg):
     erledigt = ziel != 'neu'
     if erledigt:
         ok('KUHTIQ Belege/Erledigt' in z['labels'] and 'KUHTIQ Belege/Zu prüfen' not in z['labels'] and z['archiviert'], f'{t} Gmail „Erledigt“, archiviert ({z["labels"]})')
+        ok(z['gelesen'], f'{t} Gmail als gelesen markiert')
 
 
 def main(einzeln=True):
@@ -267,6 +268,32 @@ def main(einzeln=True):
         a.klick('geprueft')
         z = a.zustand(id)
         ok(not z['srv'].get('posten') and next(x for x in z['fehlend'] if x['id'] == p2)['status'] == 'offen', 'Posten gelöst: wieder offen')
+
+        print('K8. Gmail nach dem Ablegen (ab v14): archiviert + gelesen, offene Nachbarn')
+        neu = lambda e: page.evaluate('async (e) => { GsAttrappe.beleg(e, "x"); await einLaden(); }', e)
+        g = lambda t: page.evaluate('(t) => ({ l: GsAttrappe.labels(t), a: GsAttrappe.archiviert(t), r: GsAttrappe.gelesen(t) })', t)
+        # a) zwei Anhänge derselben Mail (z. B. PDF + XML): erster abgelegt → Mail erledigt
+        neu({'id': 'g1-0', 'msg': 'g1', 'thread': 'tg1', 'datum': '2026-12-01', 'lieferant': 'Alto', 'art': 'rechnung'})
+        neu({'id': 'g1-1', 'msg': 'g1', 'thread': 'tg1', 'datum': '2026-12-01', 'lieferant': 'Alto', 'art': 'rechnung', 'md5': 'g1x'})
+        a.ablegen('g1-0', 'rechnung-bezahlt')
+        z = g('tg1')
+        ok(z['a'] and z['r'] and 'KUHTIQ Belege/Erledigt' in z['l'], f'zweiter Anhang derselben Mail hält sie nicht im Posteingang ({z})')
+        # b) andere Mail im selben Verlauf noch offen → bleibt im Posteingang, abgelegte Mail aber gelesen
+        neu({'id': 'g2-0', 'msg': 'g2', 'thread': 'tg2', 'datum': '2026-12-01', 'lieferant': 'Alto', 'art': 'rechnung'})
+        neu({'id': 'g3-0', 'msg': 'g3', 'thread': 'tg2', 'datum': '2026-12-02', 'lieferant': 'Alto', 'art': 'rechnung', 'md5': 'g3x'})
+        a.ablegen('g2-0', 'rechnung-bezahlt')
+        z = g('tg2')
+        ok(not z['a'] and 'KUHTIQ Belege/Zu prüfen' in z['l'] and page.evaluate("GsAttrappe.gelesenMsg('tg2', 'g2')"), f'offene Nachbar-Mail: bleibt im Posteingang, abgelegte Mail gelesen ({z})')
+        a.ablegen('g3-0', 'rechnung-bezahlt')
+        z = g('tg2')
+        ok(z['a'] and z['r'] and 'KUHTIQ Belege/Zu prüfen' not in z['l'], f'nach der zweiten: Verlauf erledigt ({z})')
+        # c) Altfall: schon abgelegt, Mail aber noch im Posteingang → Einsammeln zieht nach
+        neu({'id': 'g4-0', 'msg': 'g4', 'thread': 'tg4', 'datum': '2026-12-01', 'lieferant': 'Alto', 'art': 'rechnung', 'status': 'geprueft', 'typ': 'Rechnungseingang'})
+        n = page.evaluate('GsAttrappe.nachholen()')
+        z = g('tg4')
+        ok(n >= 1 and z['a'] and z['r'] and 'KUHTIQ Belege/Erledigt' in z['l'], f'Altfall beim Einsammeln nachgezogen ({n}, {z})')
+        ok(page.evaluate("GsAttrappe.register().find(x => x.id === 'g4-0').gmail") == 'ok', 'Register merkt „gmail: ok“')
+        ok(page.evaluate('GsAttrappe.nachholen()') == 0, 'zweiter Lauf: nichts mehr zu tun')
         ok(not fehler, 'keine Skriptfehler ' + '; '.join(fehler[:3]))
         print(f'  {ZAHL[0]} Prüfungen, {len(FEHLER)} Fehler')
         browser.close()

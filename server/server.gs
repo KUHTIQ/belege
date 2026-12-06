@@ -14,7 +14,7 @@ const IGNORIEREN_STD = ['ionos'];
 const FEHLERDATEI = 'Fehlerprotokoll.txt';
 const MAILPROTOKOLL = 'Mailprotokoll.txt';
 const SICHERUNGEN = 'Sicherungen Server';
-const VERSION = 13;
+const VERSION = 14;
 const MAIL_TAGESLIMIT = 30;         // Versand von Rechnungen/Angeboten an Kunden je Tag
 const DATEV_TAGESLIMIT = 150;       // Versand an DATEV Upload Mail je Tag
 const DATEV_ABSENDER = 'vertrieb@' + DOMAIN;
@@ -229,7 +229,7 @@ function abDatum() {
 let REG_MERK = null; // Register einmal je Aufruf lesen
 function register() { if (REG_MERK) return JSON.parse(JSON.stringify(REG_MERK)); const f = datei([...EIN, 'register.json']); REG_MERK = f ? JSON.parse(f.getBlob().getDataAsString('UTF-8')) : []; return JSON.parse(JSON.stringify(REG_MERK)); }
 function registerSpeichern(l) { const t = JSON.stringify(l); schreiben([...EIN, 'register.json'], Utilities.newBlob(t, 'application/json', 'register.json'), t); REG_MERK = JSON.parse(t); }
-function sammeln() { const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return; try { sammelnIntern(true); nachtraegeOrdner(); analyseNachholen(8); md5Nachholen(null, 25); } catch (x) { fehlerMerken('Einsammeln', x); throw x; } finally { lock.releaseLock(); } }
+function sammeln() { const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return; try { sammelnIntern(true); try { gmailNachholen(15); } catch (x) { fehlerMerken('Gmail nachholen', x, true); } nachtraegeOrdner(); analyseNachholen(8); md5Nachholen(null, 25); } catch (x) { fehlerMerken('Einsammeln', x); throw x; } finally { lock.releaseLock(); } }
 function sammelnIntern(melden) {
   const liste = register(), bekannt = new Set(liste.map(x => x.msg));
   const kw = '{subject:rechnung subject:invoice subject:receipt subject:quittung subject:beleg subject:bill subject:gutschrift subject:zahlungsbeleg subject:"your order" filename:rechnung filename:invoice filename:receipt filename:quittung}';
@@ -307,7 +307,7 @@ function setzen(r) {
   registerSpeichern(liste);
   if (altP && altP !== neuP) { fehlendAendern({ setzen: { id: altP, status: 'offen', belegId: '', erledigtAm: '' } }); r.postenGeaendert = true; }
   if (neuP && neuP !== altP) { fehlendAendern({ setzen: { id: neuP, status: 'erledigt', belegId: e2.id, erledigtAm: heute() } }); r.postenGeaendert = true; }
-  if (e2.msg) { try { mailAblegen(e2, liste); } catch (x) { } }
+  if (e2.msg) { try { mailAblegen(e2, liste); } catch (x) { fehlerMerken('Gmail ablegen ' + e2.id, x); e2.gmail = 'fehler'; } registerSpeichern(liste); }
   return e2;
 }
 function lieferant(von) {
@@ -368,14 +368,31 @@ function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<'
 function lbl(n) { return GmailApp.getUserLabelByName(n) || GmailApp.createLabel(n); }
 // Erledigte Belege: Mail aus dem Posteingang nehmen (archivieren) und unter „KUHTIQ Belege/Erledigt“ ablegen – nichts wird gelöscht.
 function mailAblegen(e2, liste) {
-  const th = GmailApp.getMessageById(e2.msg).getThread();
-  const offen = liste.some(x => x.thread === th.getId() && x.status === 'neu');
-  if (offen) { th.addLabel(lbl('KUHTIQ Belege/Zu prüfen')); const erl = GmailApp.getUserLabelByName('KUHTIQ Belege/Erledigt'); if (erl) th.removeLabel(erl); th.moveToInbox(); return; }
+  // Ab v14: als gelesen markieren; nur eine ANDERE noch offene Mail im Verlauf hält ihn im Posteingang
+  // (weitere Anhänge derselben Mail und Dubletten nicht). Ergebnis steht in e2.gmail ('ok' | 'offen').
+  const m = GmailApp.getMessageById(e2.msg), th = m.getThread();
+  const offen = liste.some(x => x.thread === th.getId() && x.msg !== e2.msg && x.status === 'neu' && !x.dublette);
+  if (e2.status === 'neu') { th.addLabel(lbl('KUHTIQ Belege/Zu prüfen')); const erl = GmailApp.getUserLabelByName('KUHTIQ Belege/Erledigt'); if (erl) th.removeLabel(erl); th.moveToInbox(); e2.gmail = ''; return; }
+  if (offen) { m.markRead(); th.addLabel(lbl('KUHTIQ Belege/Zu prüfen')); th.moveToInbox(); e2.gmail = 'offen'; return; }
   th.removeLabel(lbl('KUHTIQ Belege/Zu prüfen'));
   const alt = GmailApp.getUserLabelByName('KUHTIQ Belege/erfasst'); if (alt) th.removeLabel(alt);
   th.addLabel(lbl('KUHTIQ Belege/Erledigt'));
   if (e2.label) th.addLabel(lbl(e2.label));
+  th.markRead();
   th.moveToArchive();
+  e2.gmail = 'ok';
+}
+// Ab v14: schon abgelegte Belege, deren Mail noch nicht sauber erledigt ist, beim Einsammeln nachziehen (höchstens n je Lauf).
+function gmailNachholen(n) {
+  const liste = register(); let z = 0, geaendert = false;
+  for (const e2 of liste) {
+    if (z >= n) break;
+    if (!e2.msg || e2.status === 'neu' || e2.gmail === 'ok' || e2.gmail === 'fehler') continue;
+    z++;
+    try { mailAblegen(e2, liste); geaendert = true; } catch (x) { fehlerMerken('Gmail ablegen ' + e2.id, x, true); e2.gmail = 'fehler'; geaendert = true; }
+  }
+  if (geaendert) registerSpeichern(liste);
+  return z;
 }
 function rnrRaten(t) {
   const re = /(?:rechnungs?\s*(?:nummer|nr\.?|no\.?)|rechnung|invoice\s*(?:number|no\.?|#)?|beleg\s*(?:nummer|nr\.?)|receipt\s*(?:number|#)?|bill\s*(?:number|#))\s*[:#]?\s*(?:nr\.?\s*)?([A-Z0-9][A-Z0-9\-\/\.]{3,30})/i;
