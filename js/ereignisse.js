@@ -74,7 +74,7 @@ document.addEventListener('click', async e => {
       case 'pdf-drive': return pdfsNachDrive();
       case 'ein-sammeln': return einLaden(true);
       case 'z-bezahlt': { const x = (EIN.liste || []).find(y => y.id === btn.dataset.id); if (x) zBezahltForm(x); return; }
-      case 'z-offen': { if (!confirm('Zahlung zurück auf „offen“ setzen?')) return; const j = await srv('zahlungSetzen', { id: btn.dataset.id, zahlung: { status: 'offen', bezahltAm: '', bezahltBetrag: null }, eintrag: { aktion: 'zurück auf offen', am: today() } }); EIN.liste = j.liste; return route(); }
+      case 'z-offen': { if (!confirm('Zahlung zurück auf „offen“ setzen?')) return; const e0 = (EIN.liste || []).find(x => x.id === btn.dataset.id); if (!e0) return; einZahlungHintergrund(e0, { id: e0.id, zahlung: { status: 'offen', bezahltAm: '', bezahltBetrag: null }, eintrag: { aktion: 'zurück auf offen', am: today() } }); return route(); }
       case 'z-ausw': { ZAUSW = ZAUSW || new Set(); btn.checked ? ZAUSW.add(btn.dataset.id) : ZAUSW.delete(btn.dataset.id); return; }
       case 'z-sepa': return zSepa();
       case 'z-csv': return zCsv();
@@ -96,7 +96,7 @@ document.addEventListener('click', async e => {
       case 'ka-kein': return kaKein(btn.dataset.id);
       case 'hz-posten-beleg': { HZ.posten = btn.dataset.id; $('#hzfile')?.click(); return; }
       case 'hz-posten-erledigt': return hzPostenErledigt(btn.dataset.id);
-      case 'hz-posten-offen': { const j = await srv('fehlend', { setzen: { id: btn.dataset.id, status: 'offen', belegId: '', erledigtAm: '' } }); HZ.fehlend = j.liste; return route(); }
+      case 'hz-posten-offen': return hzPostenSetzen(btn.dataset.id, { status: 'offen', belegId: '', erledigtAm: '' });
       case 'hz-posten-neu': return hzPostenForm();
       case 'hz-erledigte': { HZ.zeigeErledigt = !HZ.zeigeErledigt; return route(); }
       case 'hz-beleg': { e.preventDefault(); return einOeffnen(btn.dataset.id); }

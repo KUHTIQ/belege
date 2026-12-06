@@ -33,7 +33,7 @@ const IGNORIEREN_STD = ['ionos'];
 const FEHLERDATEI = 'Fehlerprotokoll.txt';
 const MAILPROTOKOLL = 'Mailprotokoll.txt';
 const SICHERUNGEN = 'Sicherungen Server';
-const VERSION = 19;
+const VERSION = 20;
 const MAIL_TAGESLIMIT = 30;         // Versand von Rechnungen/Angeboten an Kunden je Tag
 const DATEV_TAGESLIMIT = 150;       // Versand an DATEV Upload Mail je Tag
 const DATEV_ABSENDER = 'operator@' + DOMAIN; // ab v17 (vorher vertrieb@); Kundenbelege gehen weiter von vertrieb@
@@ -59,12 +59,21 @@ function doPost(e) {
   let r;
   try { r = JSON.parse(e.postData.contents); } catch (x) { return aus({ ok: false, err: 'Ungültige Anfrage' }); }
   if (!r || typeof r !== 'object' || !schluesselOk(r.key)) { fehlversuch(r && r.cmd); return aus({ ok: false, err: 'Falscher Schlüssel' }); }
-  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  // Ab v20: Nur-Lesen-Befehle warten nicht auf die Sperre (sonst stehen Knöpfe in der App hinter dem minütlichen Abgleich und dem Einsammeln an).
   try {
-    try { triggerPruefen(); } catch (x) { }
     if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: VERSION });
     if (r.cmd === 'fehlerprotokoll') { const f = datei([FEHLERDATEI]); return aus({ ok: true, text: f ? f.getBlob().getDataAsString('UTF-8') : '' }); }
     if (r.cmd === 'get') { pfadPruefen(r.pfad, 'daten'); const f = datei(r.pfad); return aus({ ok: true, data: f ? f.getBlob().getDataAsString('UTF-8') : null, ver: ver(r.pfad) }); }
+    if (r.cmd === 'gibts') { pfadPruefen(r.pfad, 'pdf'); return aus({ ok: true, ja: !!datei(r.pfad) }); }
+    if (r.cmd === 'eingang') return aus({ ok: true, liste: vorschlaege(register()), ab: abDatum(), ignorieren: ignorierListe(), fehlend: fehlendListe() });
+    if (r.cmd === 'fehlend' && !r.neu && !r.setzen && !r.loeschen) return aus({ ok: true, liste: fehlendListe() });
+  } catch (x) {
+    fehlerMerken('Befehl ' + r.cmd, x);
+    return aus({ ok: false, err: String((x && x.message) || x) });
+  }
+  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    try { triggerPruefen(); } catch (x) { }
     if (r.cmd === 'put') {
       pfadPruefen(r.pfad, 'daten');
       if (typeof r.text !== 'string' || r.text.length > 20e6) throw new Error('Daten fehlen oder zu groß');
@@ -75,9 +84,7 @@ function doPost(e) {
       return aus({ ok: true, ver: ver(r.pfad, true) });
     }
     if (r.cmd === 'pdf') { pfadPruefen(r.pfad, 'pdf'); pdfPruefen(r.b64); schreiben(r.pfad, Utilities.newBlob(Utilities.base64Decode(r.b64), 'application/pdf', name(r.pfad))); return aus({ ok: true }); }
-    if (r.cmd === 'gibts') { pfadPruefen(r.pfad, 'pdf'); return aus({ ok: true, ja: !!datei(r.pfad) }); }
     if (r.cmd === 'mail') return aus(mail(r));
-    if (r.cmd === 'eingang') return aus({ ok: true, liste: vorschlaege(register()), ab: abDatum(), ignorieren: ignorierListe(), fehlend: fehlendListe() });
     if (r.cmd === 'fehlend') return aus({ ok: true, liste: fehlendAendern(r) });
     if (r.cmd === 'eingangSammeln') { if (r.ab) PropertiesService.getScriptProperties().setProperty('ab', r.ab); const n = sammelnIntern(false) + nachtraegeOrdner(); return aus({ ok: true, neu: n, liste: vorschlaege(register()), ab: abDatum(), ignorieren: ignorierListe() }); }
     if (r.cmd === 'eingangDatei') { const e2 = register().find(x => x.id === r.id); if (!e2) throw new Error('Beleg nicht gefunden'); const b = DriveApp.getFileById(e2.datei).getBlob(); return aus({ ok: true, typ: b.getContentType(), b64: Utilities.base64Encode(b.getBytes()) }); }
@@ -245,9 +252,12 @@ function mail(r) {
 
 // ---------- Eingangsbelege ----------
 function triggerPruefen() {
+  // Ab v20 höchstens alle 6 Stunden (die Abfrage der Trigger kostet bei jedem Klick Zeit).
+  const c = CacheService.getScriptCache(); if (c.get('trigger:ok')) return;
   const tr = ScriptApp.getProjectTriggers().map(t => t.getHandlerFunction());
   if (tr.indexOf('sammeln') < 0) ScriptApp.newTrigger('sammeln').timeBased().everyMinutes(15).create();
   if (tr.indexOf('taeglich') < 0) ScriptApp.newTrigger('taeglich').timeBased().everyDays(1).atHour(7).inTimezone('Europe/Berlin').create();
+  c.put('trigger:ok', '1', 21600);
 }
 function abDatum() {
   const p = PropertiesService.getScriptProperties().getProperty('ab');
@@ -383,7 +393,7 @@ function setzen(r) {
   const keinBeleg = ['neu', 'aussortiert', 'eigen'].indexOf(status) >= 0 || BELEGARTEN.indexOf(e2.art || 'rechnung') < 0;
   const neuP = keinBeleg ? '' : (r.posten !== undefined ? r.posten : e2.posten || ''), altP = e2.posten || '';
   e2.posten = neuP;
-  registerSpeichern(liste);
+  if (!e2.msg) registerSpeichern(liste); // ab v20: mit Gmail nur einmal speichern (nach dem Ablegen der Mail)
   if (altP && altP !== neuP) { fehlendAendern({ setzen: { id: altP, status: 'offen', belegId: '', erledigtAm: '' } }); r.postenGeaendert = true; }
   if (neuP && neuP !== altP) { fehlendAendern({ setzen: { id: neuP, status: 'erledigt', belegId: e2.id, erledigtAm: heute() } }); r.postenGeaendert = true; }
   if (e2.msg) { try { mailAblegen(e2, liste); } catch (x) { fehlerMerken('Gmail ablegen ' + e2.id, x); e2.gmail = 'fehler'; } registerSpeichern(liste); }
@@ -689,8 +699,9 @@ function hochgeladen(ids, datum, zurueck) {
   return n;
 }
 // ---------- Fehlende Belege (Bank-/Amex-Posten ohne Beleg, ab v8) ----------
-function fehlendListe() { const f = datei([...EIN, FEHLEND]); return f ? JSON.parse(f.getBlob().getDataAsString('UTF-8')) : []; }
-function fehlendSpeichern(l) { const t = JSON.stringify(l); schreiben([...EIN, FEHLEND], Utilities.newBlob(t, 'application/json', FEHLEND), t); }
+let FEHL_MERK = null; // ab v20: Liste einmal je Aufruf lesen
+function fehlendListe() { if (FEHL_MERK === null) { const f = datei([...EIN, FEHLEND]); FEHL_MERK = f ? f.getBlob().getDataAsString('UTF-8') : '[]'; } return JSON.parse(FEHL_MERK); }
+function fehlendSpeichern(l) { const t = JSON.stringify(l); schreiben([...EIN, FEHLEND], Utilities.newBlob(t, 'application/json', FEHLEND), t); FEHL_MERK = t; }
 // neu: Liste neuer Posten (gleiche id wird übersprungen); setzen: {id, ...Felder}; loeschen: id
 function fehlendAendern(r) {
   const l = fehlendListe(); let geaendert = false;

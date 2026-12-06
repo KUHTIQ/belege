@@ -140,22 +140,54 @@ async function einEigenMoeglich() {
   if (EIN_SRVV >= 11) return true;
   toast('„Selbst ablegen“ braucht das Server-Update (v11). Bis dahin bitte „Aussortieren“ nehmen.', true); return false;
 }
-function einSpeichernHintergrund(e, daten, blob, beleg) {
+// Ab 1.29.1 auch für den Reiter „Belege“: opt.od = Datei für die OneDrive-Ablage (alle Ordner), opt.leise = keine Erfolgsmeldung.
+function einSpeichernHintergrund(e, daten, blob, beleg, opt = {}) {
   const vorher = { ...e };
   ['lieferant', 'datum', 'betrag', 'waehrung', 'typ', 'notiz', 'rnr', 'art', 'label'].forEach(k => { if (daten[k] !== undefined) e[k] = daten[k]; });
   if (daten.zahlung) e.zahlung = { ...(e.zahlung || {}), ...daten.zahlung };
   e.status = daten.status; e._speichert = true; EIN_OFFEN++;
   if (e.status !== 'hochgeladen') e.hochgeladenAm = '';
+  const altPosten = e.posten || '';
   if (['neu', 'aussortiert', 'eigen'].includes(e.status) || !['rechnung', 'gutschrift'].includes(einArt(e))) e.posten = ''; else if (daten.posten !== undefined) e.posten = daten.posten;
+  // Fehlende Posten gleich mit umstellen (der Server macht dasselbe und schickt danach die richtige Liste).
+  const pv = HZ.fehlend ? HZ.fehlend.map(p => ({ ...p })) : null;
+  if (HZ.fehlend && altPosten !== (e.posten || '')) HZ.fehlend.forEach(p => {
+    if (p.id === altPosten) Object.assign(p, { status: 'offen', belegId: '', erledigtAm: '' });
+    if (p.id === e.posten) Object.assign(p, { status: 'erledigt', belegId: e.id, erledigtAm: today() });
+  });
   EIN_WARTE = EIN_WARTE.then(async () => {
     try {
       const j = await srv('eingangSetzen', daten);
       const i = (EIN.liste || []).findIndex(x => x.id === e.id);
       if (i >= 0) EIN.liste[i] = j.eintrag; if (j.fehlend) HZ.fehlend = j.fehlend;
       if (--EIN_OFFEN === 0) EIN.liste = j.liste;
+      if (opt.od && FS.ok) await odAblegen(j.eintrag, opt.od);
       if (blob) { try { await writePath(beleg ? ['Eingangsbelege', '2 Bereit für DATEV', j.eintrag.typ, j.eintrag.dateiname] : ['Eingangsbelege', '4 Info & Korrespondenz', j.eintrag.lieferant, j.eintrag.dateiname], blob); } catch { } }
       if (!EIN_OFFEN) setTimeout(oneDriveSpiegeln, 300);
-      toast(daten.status === 'geprueft' || daten.status === 'hochgeladen' ? `Gespeichert: „${j.eintrag.dateiname}“.` : daten.status === 'aussortiert' ? 'Beleg aussortiert.' : daten.status === 'eigen' ? 'Liegt unter „Selbst ablegen“ – geht nicht zu DATEV.' : 'Zurück in „Zu prüfen“.');
+      if (!opt.leise) toast(daten.status === 'geprueft' || daten.status === 'hochgeladen' ? `Gespeichert: „${j.eintrag.dateiname}“.` : daten.status === 'aussortiert' ? 'Beleg aussortiert.' : daten.status === 'eigen' ? 'Liegt unter „Selbst ablegen“ – geht nicht zu DATEV.' : 'Zurück in „Zu prüfen“.');
+    } catch (err) {
+      EIN_OFFEN--; const i = (EIN.liste || []).findIndex(x => x.id === e.id); if (i >= 0) EIN.liste[i] = vorher; if (pv) HZ.fehlend = pv;
+      toast(`Speichern fehlgeschlagen (${vorher.lieferant}): ${err.message} – bitte nochmal.`, true);
+    }
+    einBadge(); einNeuZeichnen();
+  });
+}
+// Liste vom Server übernehmen, aber Einträge, die gerade im Hintergrund gespeichert werden, so lassen wie in der App.
+function einListeUebernehmen(l) {
+  if (!Array.isArray(l)) return;
+  const lokal = new Map((EIN.liste || []).filter(x => x._speichert).map(x => [x.id, x]));
+  EIN.liste = lokal.size ? l.map(x => lokal.get(x.id) || x) : l;
+}
+// Zahlung sofort lokal ändern, Server im Hintergrund (ab 1.29.1).
+function einZahlungHintergrund(e, daten, meldung) {
+  const vorher = { ...e, zahlung: e.zahlung ? { ...e.zahlung } : e.zahlung };
+  e.zahlung = { ...(e.zahlung || {}), ...daten.zahlung }; e._speichert = true; EIN_OFFEN++;
+  EIN_WARTE = EIN_WARTE.then(async () => {
+    try {
+      const j = await srv('zahlungSetzen', daten);
+      const i = (EIN.liste || []).findIndex(x => x.id === e.id); if (i >= 0) EIN.liste[i] = j.eintrag;
+      if (--EIN_OFFEN === 0 && j.liste) EIN.liste = j.liste;
+      if (meldung) toast(meldung);
     } catch (err) {
       EIN_OFFEN--; const i = (EIN.liste || []).findIndex(x => x.id === e.id); if (i >= 0) EIN.liste[i] = vorher;
       toast(`Speichern fehlgeschlagen (${vorher.lieferant}): ${err.message} – bitte nochmal.`, true);
@@ -163,7 +195,7 @@ function einSpeichernHintergrund(e, daten, blob, beleg) {
     einBadge(); einNeuZeichnen();
   });
 }
-function einNeuZeichnen() { if (!location.hash.startsWith('#/eingang') && !location.hash.startsWith('#/zahlen')) return; const ae = document.activeElement; if (!(ae && ae.matches && ae.matches('input,textarea,select')) && $('#modal').hidden) route(); }
+function einNeuZeichnen() { if (!['#/eingang', '#/zahlen', '#/hinzu'].some(h => location.hash.startsWith(h))) return; const ae = document.activeElement; if (!(ae && ae.matches && ae.matches('input,textarea,select')) && $('#modal').hidden) route(); }
 // ---------- Belege nachreichen & DATEV-Upload markieren ----------
 function einNachtragForm() {
   modal(`<h2>Beleg hinzufügen</h2>
@@ -210,6 +242,22 @@ const hzQuartal = d => 'Q' + (Math.floor((Number(String(d).slice(5, 7)) - 1) / 3
 const hzOffen = () => (HZ.fehlend || []).filter(p => p.status !== 'erledigt');
 const hzWarte = ms => new Promise(r => setTimeout(r, ms));
 
+// Fehlende Posten: sofort in der App ändern, Server im Hintergrund (ab 1.29.1). Bei Fehler wird die Liste neu vom Server geholt.
+let HZ_OFFEN = 0;
+function hzFehlendHintergrund(daten) {
+  HZ_OFFEN++;
+  EIN_WARTE = EIN_WARTE.then(async () => {
+    try { const j = await srv('fehlend', daten); if (--HZ_OFFEN === 0 && j.liste) HZ.fehlend = j.liste; }
+    catch (err) { HZ_OFFEN--; toast('Speichern fehlgeschlagen: ' + err.message + ' – bitte nochmal.', true); if (!HZ_OFFEN) { HZ.fehlend = null; await hzFehlendLaden(); } }
+    einNeuZeichnen();
+  });
+}
+function hzPostenSetzen(id, felder) {
+  const p = (HZ.fehlend || []).find(x => x.id === id); if (!p) return;
+  Object.assign(p, felder); route();
+  hzFehlendHintergrund({ setzen: { id, ...felder } });
+}
+const hzNeueId = () => 'p' + [...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join('');
 async function hzFehlendLaden() {
   if (!srvOk() || HZ.laden) return;
   HZ.laden = true;
@@ -268,7 +316,7 @@ async function hzHochladen(files) {
       let j;
       try { j = await srv('nachtrag', { name: f.name, typ: f.type || (/\.xml$/i.test(f.name) ? 'application/xml' : 'application/pdf'), b64: bytesB64(new Uint8Array(await f.arrayBuffer())), bezahlt: false }); }
       catch (err) { fehl.push(`${f.name}: ${err.message}`); continue; }
-      EIN.liste = j.liste; einBadge();
+      einListeUebernehmen(j.liste); einBadge();
       if (j.doppelt) { dop.push(`${f.name} → schon vorhanden (${j.doppelt.lieferant}, ${dde(j.doppelt.datum)})`); continue; }
       HZ.status = `Beleg ${i + 1} von ${files.length}: bitte angeben, was es ist.`; route();
       if (await hzFragen(j.eintrag, f, i === 0 ? vorPosten : '', `${i + 1} von ${files.length}`)) ok++;
@@ -294,7 +342,7 @@ async function hzFragen(e, file, postenVor, zaehler) {
     const was = fd.was;
     if (act === 'aussortiert' || act === 'eigen') {
       if (act === 'eigen' && !(await einEigenMoeglich())) return false;
-      try { const j = await srv('eingangSetzen', { id: e.id, status: act }); EIN.liste = j.liste; einBadge(); fertig = true; return true; } catch (err) { toast('Fehlgeschlagen: ' + err.message, true); return false; }
+      einSpeichernHintergrund(e, { id: e.id, status: act }, null, false, { leise: true }); einBadge(); fertig = true; return true;
     }
     if (act !== 'ok') return false;
     const posten = was === 'nachzuegler' ? (HZ.fehlend || []).find(p => p.id === fd.posten) : null;
@@ -307,14 +355,10 @@ async function hzFragen(e, file, postenVor, zaehler) {
     if (zahlung && posten) { zahlung.konto = /amex/i.test(posten.konto) ? 'Amex' : zahlKonten()[0]; zahlung.bezahltAm = posten.datum; zahlung.bezahltBetrag = Math.abs(num(posten.betrag)); }
     else if (zahlung && zst === 'bezahlt' && !zahlung.bezahltAm) zahlung.bezahltAm = fd.datum || e.datum;
     const daten = { id: e.id, status: was === 'spaeter' ? 'neu' : was === 'datev' ? 'hochgeladen' : 'geprueft', typ: fd.typ, lieferant: fd.lieferant.trim() || e.lieferant, datum: fd.datum || e.datum, betrag, waehrung: e.waehrung || 'EUR', rnr: fd.rnr.trim(), art, notiz: fd.notiz, zahlung: art === 'rechnung' && was !== 'spaeter' ? zahlung : undefined, posten: posten ? posten.id : undefined, hochgeladenAm: was === 'datev' ? today() : undefined };
-    const knopf = $('#modal [data-m="ok"]'); if (knopf) { knopf.disabled = true; knopf.textContent = 'Lege ab …'; }
-    try {
-      const j = await srv('eingangSetzen', daten);
-      EIN.liste = j.liste; if (j.fehlend) HZ.fehlend = j.fehlend; einBadge();
-      if (FS.ok) await odAblegen(j.eintrag, file);
-      toast(was === 'spaeter' ? 'Liegt im Eingang unter „Zu prüfen“.' : `Abgelegt als „${j.eintrag.dateiname}“${posten ? ' – Posten erledigt' : ''}.`);
-      ergebnis = was !== 'spaeter'; fertig = true; return true;
-    } catch (err) { toast('Ablegen fehlgeschlagen: ' + err.message, true); if (knopf) { knopf.disabled = false; knopf.textContent = 'Ablegen'; } return false; }
+    // Ab 1.29.1: Dialog schließt sofort, gespeichert wird im Hintergrund (Google braucht dafür oft 3–10 Sekunden).
+    einSpeichernHintergrund(e, daten, null, was !== 'info', { od: file, leise: true });
+    einBadge();
+    ergebnis = was !== 'spaeter'; fertig = true; return true;
   };
   modal(`<div class="bar" style="margin-bottom:8px"><h2 style="margin:0">Neuer Beleg ${esc(zaehler)}</h2><span class="grow"></span><span class="small muted">${esc(file.name)}</span></div>
   <div class="einbox"><div class="einprev">${prev}</div>
@@ -353,8 +397,7 @@ function hzPostenErledigt(id) {
   <form class="grid" id="hzerf"><div><label>Notiz (z. B. „Eigenbeleg“, „liegt Frau Hollmann vor“)</label><input name="notiz" value="${esc(p.notiz || '')}"></div></form>
   <div class="actions"><button class="btn" data-m="close">Abbrechen</button><button class="btn pri" data-m="ok">Als erledigt markieren</button></div>`, async act => {
     if (act !== 'ok') return true;
-    try { const j = await srv('fehlend', { setzen: { id, status: 'erledigt', notiz: $('#hzerf [name=notiz]').value.trim(), erledigtAm: today() } }); HZ.fehlend = j.liste; route(); return true; }
-    catch (err) { toast('Fehlgeschlagen: ' + err.message, true); return false; }
+    hzPostenSetzen(id, { status: 'erledigt', notiz: $('#hzerf [name=notiz]').value.trim(), erledigtAm: today() }); return true;
   });
 }
 function hzPostenForm() {
@@ -367,8 +410,9 @@ function hzPostenForm() {
     if (act !== 'ok') return true;
     const fd = Object.fromEntries(new FormData($('#hzpf')));
     if (!fd.text.trim()) { toast('Bitte die Buchung angeben.', true); return false; }
-    try { const j = await srv('fehlend', { neu: [{ datum: fd.datum, konto: fd.konto, text: fd.text.trim(), betrag: num(fd.betrag), typ: fd.typ, hinweis: fd.hinweis.trim(), quelle: 'manuell' }] }); HZ.fehlend = j.liste; route(); return true; }
-    catch (err) { toast('Fehlgeschlagen: ' + err.message, true); return false; }
+    const p = { id: hzNeueId(), status: 'offen', erfasst: today(), datum: fd.datum, konto: fd.konto, text: fd.text.trim(), betrag: num(fd.betrag), typ: fd.typ, hinweis: fd.hinweis.trim(), quelle: 'manuell' };
+    HZ.fehlend = [...(HZ.fehlend || []), p]; route();
+    hzFehlendHintergrund({ neu: [p] }); return true;
   });
 }
 

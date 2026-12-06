@@ -61,10 +61,9 @@ function zBezahltForm(e) {
     <div class="actions"><button class="btn" data-m="close">Abbrechen</button><button class="btn pri" data-m="ok">Speichern</button></div>`,
     async act => {
       const fd = Object.fromEntries(new FormData($('#zbf')));
-      try {
-        const j = await srv('zahlungSetzen', { id: e.id, zahlung: { status: 'bezahlt', bezahltAm: fd.am, bezahltBetrag: num(fd.betrag), konto: fd.konto, notiz: fd.notiz }, eintrag: { aktion: 'bezahlt', am: fd.am, betrag: num(fd.betrag), konto: fd.konto, notiz: fd.notiz } });
-        EIN.liste = j.liste; ZAUSW && ZAUSW.delete(e.id); route(); toast(`${e.lieferant}: als bezahlt dokumentiert.`); return true;
-      } catch (err) { toast('Speichern fehlgeschlagen: ' + err.message, true); return false; }
+      // Ab 1.29.1 sofort in der App, Server im Hintergrund.
+      einZahlungHintergrund(e, { id: e.id, zahlung: { status: 'bezahlt', bezahltAm: fd.am, bezahltBetrag: num(fd.betrag), konto: fd.konto, notiz: fd.notiz }, eintrag: { aktion: 'bezahlt', am: fd.am, betrag: num(fd.betrag), konto: fd.konto, notiz: fd.notiz } });
+      ZAUSW && ZAUSW.delete(e.id); route(); toast(`${e.lieferant}: als bezahlt dokumentiert.`); return true;
     });
 }
 const sepaTxt = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ß/g, 'ss').replace(/[^A-Za-z0-9 /\-?:().,'+]/g, ' ').replace(/\s+/g, ' ').trim();

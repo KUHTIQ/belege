@@ -199,6 +199,9 @@ def main():
     print('13. Gerätespeicher (tests/speicher.py: Neuöffnen behält Verbindung + Daten, Lesefehler überschreiben nichts)')
     import speicher
     speicher.main(einzeln=False)
+    print('14. Sofortige Reaktion (tests/schnell.py: Belege/Zu zahlen im Hintergrund speichern, Server v20)')
+    import schnell
+    FEHLER.extend(schnell.main())
     print()
     if FEHLER:
         print(f'{len(FEHLER)} Fehler.')
