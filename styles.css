@@ -423,4 +423,4 @@ html.gesperrt .shell,html.gesperrt #modal,html.gesperrt #toast{visibility:hidden
 .sp-msg{min-height:1.3em;margin:8px 0 0;color:var(--danger);font-size:13.5px}
 .sp-msg.gut{color:var(--st-ok-fg,inherit)}
 .sp-oder{margin:12px 0 0}
-.sp-box h1::after{margin-left:auto;margin-right:auto}
+html[data-theme="dunkel"] .sp-box h1::after{left:50%;transform:translateX(-50%)}
