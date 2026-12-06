@@ -31,7 +31,7 @@
   }
   function thread(id) {
     const t = ST.threads[id] || (ST.threads[id] = { labels: new Set(), archiviert: false, gelesen: false, gelesenMsg: new Set() });
-    return { getId: () => id, addLabel: l => t.labels.add(l.name), removeLabel: l => t.labels.delete(l.name), moveToArchive: () => { t.archiviert = true; }, moveToInbox: () => { t.archiviert = false; }, markRead: () => { t.gelesen = true; } };
+    return { getId: () => id, addLabel: l => t.labels.add(l.name), removeLabel: l => t.labels.delete(l.name), moveToArchive: () => { t.archiviert = true; }, moveToInbox: () => { t.archiviert = false; }, markRead: () => { t.gelesen = true; }, getLabels: () => [...t.labels].map(lbl) };
   }
   const lbl = n => ({ name: n, getName: () => n });
   const zwei = n => String(n).padStart(2, '0');

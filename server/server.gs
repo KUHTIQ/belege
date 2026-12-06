@@ -4,6 +4,9 @@ const SCHLUESSEL = '__KEY__';
 const ORDNER = 'KUHTIQ Belege';
 const DOMAIN = 'kuhtiq.de';
 const POSTFAECHER = ['invoice', 'office', 'vertrieb', 'einkauf'];
+// Ab v14: Postfach-Labels aus den Gmail-Filtern; beim Ablegen abnehmen (gemerkt in e2.gmailLabels, „Zurück“ heftet sie wieder an).
+// Andere Liste: Skript-Eigenschaft 'gmail:postfachLabels' (JSON-Liste).
+const POSTFACH_LABELS = ['7. Invoice', '3. Office', '3. Vertrieb', '3. Einkauf', '1. ADMIN'];
 const APP = 'https://kuhtiq.github.io/belege/#/eingang';
 const EIN = ['Eingangsbelege'];
 const ST = { neu: '1 Zu prüfen', geprueft: '2 Bereit für DATEV', hochgeladen: '3 Hochgeladen', aussortiert: '0 Aussortiert', eigen: '5 Selbst ablegen', info: '4 Info & Korrespondenz' };
@@ -372,16 +375,24 @@ function mailAblegen(e2, liste) {
   // (weitere Anhänge derselben Mail und Dubletten nicht). Ergebnis steht in e2.gmail ('ok' | 'offen').
   const m = GmailApp.getMessageById(e2.msg), th = m.getThread();
   const offen = liste.some(x => x.thread === th.getId() && x.msg !== e2.msg && x.status === 'neu' && !x.dublette);
-  if (e2.status === 'neu') { th.addLabel(lbl('KUHTIQ Belege/Zu prüfen')); const erl = GmailApp.getUserLabelByName('KUHTIQ Belege/Erledigt'); if (erl) th.removeLabel(erl); th.moveToInbox(); e2.gmail = ''; return; }
+  if (e2.status === 'neu') {
+    th.addLabel(lbl('KUHTIQ Belege/Zu prüfen')); const erl = GmailApp.getUserLabelByName('KUHTIQ Belege/Erledigt'); if (erl) th.removeLabel(erl);
+    (e2.gmailLabels || []).forEach(n => th.addLabel(lbl(n))); e2.gmailLabels = [];
+    th.moveToInbox(); e2.gmail = ''; return;
+  }
   if (offen) { m.markRead(); th.addLabel(lbl('KUHTIQ Belege/Zu prüfen')); th.moveToInbox(); e2.gmail = 'offen'; return; }
   th.removeLabel(lbl('KUHTIQ Belege/Zu prüfen'));
   const alt = GmailApp.getUserLabelByName('KUHTIQ Belege/erfasst'); if (alt) th.removeLabel(alt);
   th.addLabel(lbl('KUHTIQ Belege/Erledigt'));
   if (e2.label) th.addLabel(lbl(e2.label));
+  const weg = postfachLabels(), am = th.getLabels().map(l => l.getName()).filter(n => weg.indexOf(n) >= 0);
+  am.forEach(n => th.removeLabel(GmailApp.getUserLabelByName(n)));
+  e2.gmailLabels = Array.from(new Set((e2.gmailLabels || []).concat(am)));
   th.markRead();
   th.moveToArchive();
   e2.gmail = 'ok';
 }
+function postfachLabels() { try { const p = PropertiesService.getScriptProperties().getProperty('gmail:postfachLabels'); if (p) return JSON.parse(p); } catch (x) { } return POSTFACH_LABELS; }
 // Ab v14: schon abgelegte Belege, deren Mail noch nicht sauber erledigt ist, beim Einsammeln nachziehen (höchstens n je Lauf).
 function gmailNachholen(n) {
   const liste = register(); let z = 0, geaendert = false;
