@@ -31,13 +31,14 @@ const IGNORIEREN_STD = ['ionos'];
 const FEHLERDATEI = 'Fehlerprotokoll.txt';
 const MAILPROTOKOLL = 'Mailprotokoll.txt';
 const SICHERUNGEN = 'Sicherungen Server';
-const VERSION = 17;
+const VERSION = 18;
 const MAIL_TAGESLIMIT = 30;         // Versand von Rechnungen/Angeboten an Kunden je Tag
 const DATEV_TAGESLIMIT = 150;       // Versand an DATEV Upload Mail je Tag
 const DATEV_ABSENDER = 'operator@' + DOMAIN; // ab v17 (vorher vertrieb@); Kundenbelege gehen weiter von vertrieb@
 const SYSTEM_ABSENDER = 'operator@' + DOMAIN; // ab v17: eigene Hinweis-Mails (Zahltag, neue Belege, Wochenabschluss)
 const SYSTEM_NAME = 'KUHTIQ Operator';
-const DATEV_DOMAIN = /(^|\.)datev\.de$/i; // Empfangsadressen nur bei DATEV
+const DATEV_DOMAIN = /^uploadmail\.datev\.de$/i; // ab v18: Empfangsadressen nur DATEV Upload Mail (vorher alles bei datev.de)
+const DATEV_MAX_BYTES = 20 * 1024 * 1024; // größere Dateien von Hand hochladen
 const AUSGANG_ORDNER = ['Angebote', 'Aufträge', 'Rechnungen', 'Sachspenden', 'Stornorechnungen'];
 
 // Einmalig ausführen (oben „Ausführen“): richtet das automatische Einsammeln alle 15 Minuten ein.
@@ -709,7 +710,7 @@ function datevEinstellungen(r) {
     Object.keys(r.adressen).slice(0, 20).forEach(typ => {
       const a = String(r.adressen[typ] || '').trim().toLowerCase(), t = String(typ).trim().slice(0, 60);
       if (!a || !t) return;
-      if (!MAIL_RE.test(a) || !DATEV_DOMAIN.test(a.split('@')[1])) throw new Error('„' + a + '“ ist keine DATEV-Adresse (erlaubt sind nur Adressen bei datev.de).');
+      if (!MAIL_RE.test(a) || !DATEV_DOMAIN.test(a.split('@')[1])) throw new Error('„' + a + '“ ist keine DATEV-Adresse (erlaubt sind nur Adressen …@uploadmail.datev.de).');
       neu[t] = a;
     });
     P.setProperty('datev:adressen', JSON.stringify(neu));
@@ -722,6 +723,19 @@ function imBereitOrdner(f, typ) {
   const ziel = ordner([...EIN, ST.geprueft, typ], false); if (!ziel) return false;
   const it = f.getParents(); while (it.hasNext()) if (it.next().getId() === ziel.getId()) return true;
   return false;
+}
+// Ab v18: DATEV Upload Mail nimmt nur PDF (auch ZUGFeRD) und TIF/TIFF – keine XRechnung-XML, keine JPG/PNG.
+// Prüft Dateiendung, Dateiart UND Dateianfang. Rückgabe: '' = ok, sonst Grund für „von Hand hochladen“.
+function datevDateiGrund(f) {
+  const n = String(f.getName() || '').toLowerCase(), t = String(f.getMimeType() || '').toLowerCase();
+  const pdf = /\.pdf$/.test(n) && t === 'application/pdf', tif = /\.tiff?$/.test(n) && t === 'image/tiff';
+  if (!pdf && !tif) return /\.xml$/.test(n) || /xml/.test(t) ? 'XML/E-Rechnung' : 'Dateiart ' + (n.match(/\.([a-z0-9]{1,6})$/) || ['', t || '?'])[1].toUpperCase();
+  const b = f.getBlob().getBytes();
+  if (b.length > DATEV_MAX_BYTES) return 'größer als 20 MB';
+  const kopf = String.fromCharCode.apply(null, b.slice(0, 1024).map(x => x & 255));
+  if (pdf && kopf.indexOf('%PDF') < 0) return 'kein gültiges PDF';
+  if (tif && !/^(II\*\u0000|MM\u0000\*)/.test(kopf)) return 'kein gültiges TIF';
+  return '';
 }
 // Je Beleg eine Mail mit genau der Original-Datei. Status „versendet“ ≠ „von DATEV übernommen“ (setzt Kai per „Als hochgeladen markieren“).
 function datevSenden(ids, erneut) {
@@ -737,11 +751,14 @@ function datevSenden(ids, erneut) {
     const an = adr[e2.typ]; if (!an) { fehler('keine DATEV-Adresse für „' + e2.typ + '“'); continue; }
     let f; try { f = DriveApp.getFileById(e2.datei); } catch (x) { fehler('Datei nicht lesbar'); continue; }
     if (!imBereitOrdner(f, e2.typ)) { fehler('Datei liegt nicht in „2 Bereit für DATEV › ' + e2.typ + '“'); continue; }
+    if (!MAIL_RE.test(an) || !DATEV_DOMAIN.test(an.split('@')[1])) { fehler('DATEV-Adresse für „' + e2.typ + '“ ist keine Upload-Mail-Adresse – bitte neu eintragen'); continue; }
+    const grund = datevDateiGrund(f);
+    if (grund) { e2.datev = e2.datev || {}; e2.datev.vonHand = grund; fehler('von Hand hochladen (' + grund + ')'); continue; }
     try {
       tagesZaehler('datev', DATEV_TAGESLIMIT);
       GmailApp.sendEmail(an, sauber(f.getName()).slice(0, 150), 'Beleg ' + f.getName() + ' (KUHTIQ GmbH, ' + e2.typ + ').', { attachments: [f.getBlob()], from: DATEV_ABSENDER, name: 'KUHTIQ GmbH' });
       const jetzt = new Date().toISOString();
-      e2.datev = Object.assign({}, e2.datev || {}, { status: 'versendet', versendetAm: jetzt, an: an });
+      e2.datev = Object.assign({}, e2.datev || {}, { status: 'versendet', versendetAm: jetzt, an: an }); delete e2.datev.vonHand;
       (e2.datev.protokoll = e2.datev.protokoll || []).push({ zeit: jetzt, aktion: 'versendet', an: an });
       mailProtokoll('DATEV | an ' + an + ' | ' + f.getName());
       erg.push({ id: id, ok: true });
@@ -806,7 +823,7 @@ function freitagsRoutine() {
   if (Utilities.formatDate(new Date(), 'Europe/Berlin', 'u') !== '5' || P.getProperty('freitag:' + h) === '1') return;
   P.setProperty('freitag:' + h, '1');
   if (P.getProperty('datev:freitag') === '1' && Object.keys(datevAdressen()).length) {
-    const adr = datevAdressen(), ids = register().filter(e2 => e2.status === 'geprueft' && BELEGARTEN.indexOf(e2.art || 'rechnung') >= 0 && e2.typ && adr[e2.typ] && !(e2.datev && e2.datev.status)).map(e2 => e2.id);
+    const adr = datevAdressen(), ids = register().filter(e2 => e2.status === 'geprueft' && BELEGARTEN.indexOf(e2.art || 'rechnung') >= 0 && e2.typ && adr[e2.typ] && !(e2.datev && (e2.datev.status || e2.datev.vonHand))).map(e2 => e2.id);
     if (ids.length) { try { datevSenden(ids, false); } catch (x) { fehlerMerken('Freitag DATEV', x); } }
   }
   if (wochenmailAn()) { try { wochenmail(false); } catch (x) { fehlerMerken('Wochenmail', x); } }

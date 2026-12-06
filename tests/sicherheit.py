@@ -192,8 +192,10 @@ def main(einzeln=True):
         ok(not j.get('ok'), 'Nicht-DATEV-Adresse abgelehnt')
         j = roh(page, {**k, 'cmd': 'datevEinstellungen', 'adressen': {'Betriebsausgaben': 'x@evil-datev.de.example'}})
         ok(not j.get('ok'), 'Schein-DATEV-Domain abgelehnt')
-        j = roh(page, {**k, 'cmd': 'datevEinstellungen', 'adressen': {'Betriebsausgaben': 'ba-123@upload.datev.de'}, 'freitag': False})
-        ok(j.get('ok') and j['adressen'] == {'Betriebsausgaben': 'ba-123@upload.datev.de'} and j['absenderOk'], 'DATEV-Adresse gespeichert, Absender ok')
+        j = roh(page, {**k, 'cmd': 'datevEinstellungen', 'adressen': {'Betriebsausgaben': 'x@mail.datev.de'}})
+        ok(not j.get('ok'), 'andere datev.de-Adresse (nicht Upload Mail) abgelehnt')
+        j = roh(page, {**k, 'cmd': 'datevEinstellungen', 'adressen': {'Betriebsausgaben': 'ba-123@uploadmail.datev.de'}, 'freitag': False})
+        ok(j.get('ok') and j['adressen'] == {'Betriebsausgaben': 'ba-123@uploadmail.datev.de'} and j['absenderOk'], 'DATEV-Adresse gespeichert, Absender ok')
         ok('datev.de' not in json.dumps(page.evaluate('DB.data')), 'Adresse nicht in den App-Daten')
         page.evaluate('''() => { GsAttrappe.beleg({ id: 'd1', msg: 'md1', thread: 'td1', datum: '2026-12-01', lieferant: 'Lief', betrag: 5 }); GsAttrappe.beleg({ id: 'd2', msg: 'md2', thread: 'td2', datum: '2026-12-01', lieferant: 'Lief2', betrag: 6 }); GsAttrappe.ST.mails.length = 0; }''')
         for id in ['d1', 'd2']:
@@ -202,7 +204,7 @@ def main(einzeln=True):
         e = {x['id']: x for x in j['ergebnis']}
         ok(e['d1']['ok'] and not e['x1']['ok'], 'nur „Bereit für DATEV“ wird gesendet')
         m = page.evaluate('GsAttrappe.ST.mails')
-        ok(len(m) == 1 and m[0]['an'] == 'ba-123@upload.datev.de' and m[0]['o'].get('from') == 'operator@kuhtiq.de' and len(m[0]['o'].get('attachments', [])) == 1, 'eine Mail je Beleg, an DATEV, von operator@, genau ein Anhang')
+        ok(len(m) == 1 and m[0]['an'] == 'ba-123@uploadmail.datev.de' and m[0]['o'].get('from') == 'operator@kuhtiq.de' and len(m[0]['o'].get('attachments', [])) == 1, 'eine Mail je Beleg, an DATEV, von operator@, genau ein Anhang')
         reg = {x['id']: x for x in page.evaluate('GsAttrappe.register()')}
         ok(reg['d1']['status'] == 'geprueft' and reg['d1']['datev']['status'] == 'versendet', '„versendet“ ≠ „übernommen“: Beleg bleibt in „Bereit für DATEV“')
         j = roh(page, {**k, 'cmd': 'datevSenden', 'ids': ['d1']})
@@ -216,6 +218,35 @@ def main(einzeln=True):
         roh(page, {**k, 'cmd': 'hochgeladen', 'ids': ['d1'], 'zurueck': True})
         d1 = next(x for x in page.evaluate('GsAttrappe.register()') if x['id'] == 'd1')
         ok(d1['status'] == 'geprueft' and d1['datev']['status'] == 'versendet', 'zurück → wieder „versendet“')
+        # v18: nur PDF/TIF – XML, Bilder, falsches PDF werden „von Hand“ markiert, nicht gesendet
+        n0 = len(page.evaluate('GsAttrappe.ST.mails'))
+        page.evaluate('''() => {
+          GsAttrappe.beleg({ id: 'dx', datum: '2026-12-01', lieferant: 'LX', betrag: 7, dateiname: 'r.xml' });
+          GsAttrappe.beleg({ id: 'dj', datum: '2026-12-01', lieferant: 'LJ', betrag: 8, dateiname: 'r.jpg' });
+          GsAttrappe.beleg({ id: 'df', datum: '2026-12-01', lieferant: 'LF', betrag: 9, dateiname: 'r.pdf' });
+          GsAttrappe.beleg({ id: 'dt', datum: '2026-12-01', lieferant: 'LT', betrag: 9, dateiname: 'r.tif' });
+          const R = GsAttrappe.register(), D = GsAttrappe.ST.dateien, f = id => D[R.find(x => x.id === id).datei];
+          f('dx').typ = 'application/xml'; f('dj').typ = 'image/jpeg'; f('df').bytes = new TextEncoder().encode('<html>');
+          f('dt').typ = 'image/tiff'; f('dt').bytes = new Uint8Array([73, 73, 42, 0, 8, 0, 0, 0]);
+        }''')
+        for id in ['dx', 'dj', 'df', 'dt']:
+            roh(page, {**k, 'cmd': 'eingangSetzen', 'id': id, 'status': 'geprueft', 'art': 'rechnung', 'typ': 'Betriebsausgaben'})
+        j = roh(page, {**k, 'cmd': 'datevSenden', 'ids': ['dx', 'dj', 'df', 'dt']})
+        e = {x['id']: x for x in j['ergebnis']}
+        ok(not e['dx']['ok'] and 'von Hand' in e['dx']['err'] and 'XML' in e['dx']['err'], 'XML (E-Rechnung) wird nicht gesendet → von Hand')
+        ok(not e['dj']['ok'] and 'JPG' in e['dj']['err'], 'JPG wird nicht gesendet → von Hand')
+        ok(not e['df']['ok'] and 'PDF' in e['df']['err'], '„PDF“ ohne PDF-Inhalt wird nicht gesendet')
+        ok(e['dt']['ok'], 'TIF wird gesendet')
+        ok(len(page.evaluate('GsAttrappe.ST.mails')) == n0 + 1, 'nur eine Mail (TIF) verschickt')
+        reg = {x['id']: x for x in page.evaluate('GsAttrappe.register()')}
+        ok(reg['dx']['datev'].get('vonHand') and not reg['dx']['datev'].get('status') and reg['dx']['status'] == 'geprueft', 'XML bleibt „Bereit“, Markierung „von Hand“')
+        ok(not reg['dt']['datev'].get('vonHand') and reg['dt']['datev']['status'] == 'versendet', 'TIF versendet')
+        # alte, zu weit gefasste Adresse wird beim Senden abgelehnt
+        page.evaluate('''() => GsAttrappe.ST.props && (GsAttrappe.ST.props['datev:adressen'] = JSON.stringify({ Betriebsausgaben: 'x@mail.datev.de' }))''')
+        if page.evaluate("!!GsAttrappe.ST.props"):
+            j = roh(page, {**k, 'cmd': 'datevSenden', 'ids': ['d1'], 'erneut': True})
+            ok(not j['ergebnis'][0]['ok'] and 'Upload-Mail' in j['ergebnis'][0]['err'], 'gespeicherte Nicht-Upload-Mail-Adresse wird beim Senden abgelehnt')
+            roh(page, {**k, 'cmd': 'datevEinstellungen', 'adressen': {'Betriebsausgaben': 'ba-123@uploadmail.datev.de'}})
         page.evaluate("GsAttrappe.ST.aliases.length = 0")
         j = roh(page, {**k, 'cmd': 'datevSenden', 'ids': ['d1'], 'erneut': True})
         ok(not j.get('ok') and 'Senden als' in j.get('err', ''), 'ohne Absender operator@ wird nichts gesendet')
@@ -234,9 +265,9 @@ def main(einzeln=True):
         ok(j.get('ok') and len(m) == 1 and m[0]['an'] == 'test@example.org', 'Wochenmail nur an das eigene Konto')
         ok('€' not in m[0]['betreff'] and not any(ch.isdigit() and ',' in m[0]['betreff'] for ch in m[0]['betreff']), f'Betreff ohne Beträge ({m[0]["betreff"]})')
         print(m[0]['text']) if einzeln else None
-        ok('Kundenrechnungen' in m[0]['text'] and 'versendet, noch nicht als übernommen markiert: 2' in m[0]['text'], 'Wochenmail enthält DATEV-Stand und Kundenrechnungen')
+        ok('Kundenrechnungen' in m[0]['text'] and 'versendet, noch nicht als übernommen markiert: 3' in m[0]['text'], 'Wochenmail enthält DATEV-Stand und Kundenrechnungen')
         z = j['zahlen']
-        ok(z['datevVersendet'] == 2 and z['kunden']['offen'] == 2, 'Zahlen stimmen')
+        ok(z['datevVersendet'] == 3 and z['kunden']['offen'] == 2, 'Zahlen stimmen')
         roh(page, {**k, 'cmd': 'wochenabschluss', 'an': False})
         ok(not roh(page, {**k, 'cmd': 'wochenabschluss'})['an'], 'Wochenmail abschaltbar')
         page.evaluate('() => { WOCHE.daten = null; location.hash = "#/uebersicht"; route(); }')

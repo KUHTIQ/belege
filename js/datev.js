@@ -37,6 +37,7 @@ function datevChip(e) {
   const d = e.datev; if (!d) return '';
   if (d.status === 'versendet') return ` <span class="chip offen" title="${esc('gesendet am ' + dde(String(d.versendetAm || '').slice(0, 10)) + ' an ' + (d.an || ''))}">an DATEV gesendet</span>`;
   if (d.status === 'uebernommen') return '';
+  if (d.vonHand) return ` <span class="chip pruefen" title="${esc('DATEV Upload Mail nimmt nur PDF/TIF: ' + d.vonHand)}">von Hand zu DATEV</span>`;
   const f = (d.protokoll || []).slice(-1)[0];
   return f && f.aktion === 'Fehler' ? ` <span class="chip storniert" title="${esc(f.text || '')}">DATEV-Fehler</span>` : '';
 }
@@ -46,9 +47,11 @@ async function datevSendenKnopf() {
   const ohne = l.filter(x => !DATEV.adressen[x.typ]), schon = l.filter(x => x.datev && x.datev.status === 'versendet');
   let erneut = false;
   if (schon.length) erneut = confirm(`${schon.length} der angehakten Belege wurde${schon.length === 1 ? '' : 'n'} schon an DATEV gesendet.\n\nOK = trotzdem noch einmal senden, Abbrechen = diese auslassen.`);
-  const ids = l.filter(x => DATEV.adressen[x.typ] && (erneut || !schon.includes(x))).map(x => x.id);
+  const hand = l.filter(x => x.datev && x.datev.vonHand);
+  const ids = l.filter(x => DATEV.adressen[x.typ] && !hand.includes(x) && (erneut || !schon.includes(x))).map(x => x.id);
+  if (!ids.length && hand.length) return toast('Diese Belege bitte von Hand in DATEV hochladen (Upload Mail nimmt nur PDF/TIF).', true);
   if (!ids.length) return toast(ohne.length ? 'Für diese Belegtypen ist noch keine DATEV-Adresse eingetragen (Einstellungen › DATEV Upload Mail).' : 'Nichts zu senden.', true);
-  if (!confirm(`${ids.length} Beleg${ids.length === 1 ? '' : 'e'} an DATEV senden?${ohne.length ? `\n\n${ohne.length} ohne DATEV-Adresse für ihren Belegtyp werden ausgelassen.` : ''}`)) return;
+  if (!confirm(`${ids.length} Beleg${ids.length === 1 ? '' : 'e'} an DATEV senden?${ohne.length ? `\n\n${ohne.length} ohne DATEV-Adresse für ihren Belegtyp werden ausgelassen.` : ''}${hand.length ? `\n\n${hand.length} müssen von Hand hochgeladen werden (kein PDF/TIF) und werden ausgelassen.` : ''}`)) return;
   toast('Wird an DATEV gesendet …');
   try {
     const j = await srv('datevSenden', { ids, erneut });
