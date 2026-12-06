@@ -31,7 +31,7 @@
     const font = (style, size, color) => { doc.setFont('helvetica', style); doc.setFontSize(size); doc.setTextColor(color ?? 0); };
     const uline = (x1, x2, y, w) => { doc.setLineWidth(w || 0.25); doc.setDrawColor(0); doc.line(x1, y, x2, y); };
 
-    doc.setProperties({ title: `${TITEL[b.art]} ${nr}`, author: F.name, creator: 'KUHTIQ Belege' });
+    doc.setProperties({ title: `${TITEL[b.art]} ${nr}`, author: F.name, creator: 'KUHTIQ Operator' });
 
     function letterhead() {
       doc.addImage(logo, 'JPEG', 41.5, 12, 127, 20);

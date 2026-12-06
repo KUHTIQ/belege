@@ -1,4 +1,4 @@
-/* KUHTIQ Belege – Installation & Start. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
+/* KUHTIQ Operator – Installation & Start. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
 // ---------- Installation & Start ----------
 let INSTALL = null;

@@ -1,4 +1,4 @@
-/* KUHTIQ Belege – DATEV Upload Mail und Wochenabschluss (ab 1.25.8, braucht Server v13).
+/* KUHTIQ Operator – DATEV Upload Mail und Wochenabschluss (ab 1.25.8, braucht Server v13).
    Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html.
    Alles bleibt ausgeblendet, bis der Server v13 meldet (DATEV zusätzlich erst mit mindestens einer Adresse).
    Die DATEV-Empfangsadressen liegen nur im eigenen Google-Server (Skript-Eigenschaften), nie in der App-Datei. */
@@ -72,7 +72,7 @@ async function datevEinstellungenZeigen() {
     <p class="small muted" style="margin-top:0">In DATEV Unternehmen online: Belegübersicht › Einstellungen › Upload Mail › Konfigurieren. Dort je Belegtyp die Empfangsadresse kopieren und hier eintragen. Die Adressen werden nur im eigenen Google-Server gespeichert. Leer lassen = dieser Belegtyp wird nicht gesendet.</p>
     <div class="grid g2">${einTypen().map(t => `<div><label>${esc(t)}</label><input type="email" data-datev="${esc(t)}" value="${esc(DATEV.adressen[t] || '')}" placeholder="Adresse aus DATEV" autocomplete="off"></div>`).join('')}</div>
     <div class="grid g2" style="margin-top:10px"><div><label>Freitags um 7 Uhr automatisch senden</label><select data-act="datev-freitag"><option value="0" ${DATEV.freitag ? '' : 'selected'}>aus (nur per Knopf)</option><option value="1" ${DATEV.freitag ? 'selected' : ''}>an – alles aus „Bereit für DATEV“</option></select></div>
-    <div class="small ${DATEV.absenderOk ? 'muted' : ''}" style="align-self:end">${DATEV.absenderOk ? '✓ Absender ' + esc(DATEV.absender) + ' ist eingerichtet. In DATEV muss er als Absender bestätigt sein.' : '⚠ Absender ' + esc(DATEV.absender || 'vertrieb@') + ' ist im Google-Konto nicht als „Senden als“-Adresse eingerichtet – Senden geht erst danach.'}</div></div>
+    <div class="small ${DATEV.absenderOk ? 'muted' : ''}" style="align-self:end">${DATEV.absenderOk ? '✓ Absender ' + esc(DATEV.absender) + ' ist eingerichtet. In DATEV muss er als Absender bestätigt sein.' : '⚠ Absender ' + esc(DATEV.absender || 'operator@') + ' ist im Google-Konto nicht als „Senden als“-Adresse eingerichtet – Senden geht erst danach.'}</div></div>
     <p style="margin-bottom:0"><button class="btn pri" data-act="datev-speichern">DATEV-Adressen speichern</button></p></div>
   <h2>Wochenabschluss</h2><div class="card grid g2">
     <div><label>Wochenmail freitags um 7 Uhr</label><select data-act="woche-an"><option value="1" ${!woche || woche.an ? 'selected' : ''}>an</option><option value="0" ${woche && !woche.an ? 'selected' : ''}>aus</option></select></div>

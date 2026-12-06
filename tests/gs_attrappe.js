@@ -3,7 +3,7 @@
    GsAttrappe.starten(code) ersetzt fetch() für script.google.com. Jeder Aufruf lädt den Code neu
    (wie bei Apps Script: Merker wie REG_MERK gelten nur je Aufruf). */
 (function () {
-  const ST = { dateien: {}, ordner: new Set(['']), props: {}, threads: {}, msgThread: {}, labels: new Set(), pdfText: {}, nr: 0, aufrufe: [], mails: [], aliases: ['vertrieb@kuhtiq.de'], cache: {}, suche: [], suchen: [], threadMsgs: {} };
+  const ST = { dateien: {}, ordner: new Set(['']), props: {}, threads: {}, msgThread: {}, labels: new Set(), pdfText: {}, nr: 0, aufrufe: [], mails: [], aliases: ['vertrieb@kuhtiq.de', 'operator@kuhtiq.de'], cache: {}, suche: [], suchen: [], threadMsgs: {} };
   const neueId = () => 'f' + (++ST.nr);
   const kind = (pfad, n) => (pfad ? pfad + '/' : '') + n;
   const it = l => { let i = 0; return { hasNext: () => i < l.length, next: () => l[i++] }; };

@@ -1,4 +1,4 @@
-/* KUHTIQ Belege – App-Sperre (ab 1.26.0). Klassisches Script (kein Modul), lädt vor start.js.
+/* KUHTIQ Operator – App-Sperre (ab 1.26.0). Klassisches Script (kein Modul), lädt vor start.js.
    Passwort (PBKDF2-SHA256, nur auf diesem Gerät) und optional Face ID / Fingerabdruck / Windows Hello (WebAuthn, Gerät selbst).
    Einstellungen je Gerät in IndexedDB („sperre“), nie im Abgleich. Entsperrt-Zustand nur in sessionStorage dieses Fensters.
    Hinweis: Die Sperre schützt vor fremdem Zugriff auf ein liegengelassenes Gerät; die gespeicherten Daten selbst sind nicht verschlüsselt. */
@@ -27,8 +27,8 @@ function spBioName() { const u = navigator.userAgent; return /iPhone|iPad|Macint
 // Muss direkt im Klick aufgerufen werden (Safari verlangt eine Nutzeraktion).
 async function spBioAnlegen() {
   const c = await navigator.credentials.create({ publicKey: {
-    challenge: spZufall(32), rp: { name: 'KUHTIQ Belege' },
-    user: { id: spZufall(16), name: 'KUHTIQ Belege', displayName: 'KUHTIQ Belege (dieses Gerät)' },
+    challenge: spZufall(32), rp: { name: 'KUHTIQ Operator' },
+    user: { id: spZufall(16), name: 'KUHTIQ Operator', displayName: 'KUHTIQ Operator (dieses Gerät)' },
     pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
     authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },
     timeout: 60000, attestation: 'none' } });

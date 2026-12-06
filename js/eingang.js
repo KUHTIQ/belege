@@ -1,4 +1,4 @@
-/* KUHTIQ Belege – Eingangsbelege, Belege nachreichen, Reiter „Belege“, OneDrive-Spiegel. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
+/* KUHTIQ Operator – Eingangsbelege, Belege nachreichen, Reiter „Belege“, OneDrive-Spiegel. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
 // ---------- Eingangsbelege (eingesammelt vom Server aus Gmail) ----------
 const EIN = { liste: null, laden: false, err: '', filter: 'neu', ab: '', zeit: 0 };

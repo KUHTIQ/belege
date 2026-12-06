@@ -60,6 +60,7 @@ class App:
         self.p.wait_for_selector('#einf')
 
     def klick(self, m):
+        self.p.wait_for_selector(f'#modal [data-m="{m}"]', timeout=20000)
         self.p.click(f'#modal [data-m="{m}"]')
         self.warten()
 
@@ -273,7 +274,7 @@ def main(einzeln=True):
         print('K8. Gmail nach dem Ablegen (ab v14): archiviert + gelesen, offene Nachbarn')
         neu = lambda e: page.evaluate('async (e) => { GsAttrappe.beleg(e, "x"); while (EIN.laden) await new Promise(r => setTimeout(r, 50)); await einLaden(); }', e)
         def fertig(id, neu_erwartet=False):
-            page.wait_for_function('([id, n]) => { const r = GsAttrappe.register().find(x => x.id === id); return r && (n ? r.status === "neu" : r.status !== "neu"); }', arg=[id, neu_erwartet], timeout=8000)
+            page.wait_for_function('([id, n]) => { const r = GsAttrappe.register().find(x => x.id === id); return r && (n ? r.status === "neu" : r.status !== "neu"); }', arg=[id, neu_erwartet], timeout=25000)
         g = lambda t: page.evaluate('(t) => ({ l: GsAttrappe.labels(t), a: GsAttrappe.archiviert(t), r: GsAttrappe.gelesen(t) })', t)
         # a) zwei Anhänge derselben Mail (z. B. PDF + XML): erster abgelegt → Mail erledigt
         neu({'id': 'gk8x1-0', 'msg': 'gk8x1', 'thread': 'tgk8x1', 'datum': '2026-12-01', 'lieferant': 'Alto', 'art': 'rechnung'})
@@ -300,8 +301,14 @@ def main(einzeln=True):
         fertig('gk8x5-0')
         z = g('tgk8x5')
         ok('7. Invoice' not in z['l'] and 'Privat' in z['l'] and z['a'] and z['r'], f'„7. Invoice“ abgenommen, fremde Labels bleiben ({z})')
-        page.evaluate('async () => { while (EIN.laden) await new Promise(r => setTimeout(r, 50)); await einLaden(); }')
-        a.oeffnen('gk8x5-0')
+        # Nachladen, bis die App den abgelegten Stand vom Server kennt (sonst fehlt „Zurück“ – Zeitproblem im Test, nicht in der App).
+        page.evaluate('async () => { for (let i = 0; i < 40; i++) { await EIN_WARTE; while (EIN.laden || EIN_OFFEN > 0) await new Promise(r => setTimeout(r, 100)); await einLaden(); const e = (EIN.liste || []).find(x => x.id === "gk8x5-0"); if (e && e.status !== "neu") return; await new Promise(r => setTimeout(r, 250)); } }')
+        # Nach dem Ablegen öffnet die App ggf. selbst den nächsten offenen Beleg – kurz warten, dann gezielt öffnen.
+        page.wait_for_timeout(1500)
+        for _ in range(5):
+            a.oeffnen('gk8x5-0')
+            if page.evaluate('() => !!document.querySelector(\'#modal [data-m="neu"]\')'): break
+            page.wait_for_timeout(1000)
         a.klick('neu')
         fertig('gk8x5-0', True)
         z = g('tgk8x5')

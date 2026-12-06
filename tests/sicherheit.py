@@ -202,7 +202,7 @@ def main(einzeln=True):
         e = {x['id']: x for x in j['ergebnis']}
         ok(e['d1']['ok'] and not e['x1']['ok'], 'nur „Bereit für DATEV“ wird gesendet')
         m = page.evaluate('GsAttrappe.ST.mails')
-        ok(len(m) == 1 and m[0]['an'] == 'ba-123@upload.datev.de' and m[0]['o'].get('from') == 'vertrieb@kuhtiq.de' and len(m[0]['o'].get('attachments', [])) == 1, 'eine Mail je Beleg, an DATEV, von vertrieb@, genau ein Anhang')
+        ok(len(m) == 1 and m[0]['an'] == 'ba-123@upload.datev.de' and m[0]['o'].get('from') == 'operator@kuhtiq.de' and len(m[0]['o'].get('attachments', [])) == 1, 'eine Mail je Beleg, an DATEV, von operator@, genau ein Anhang')
         reg = {x['id']: x for x in page.evaluate('GsAttrappe.register()')}
         ok(reg['d1']['status'] == 'geprueft' and reg['d1']['datev']['status'] == 'versendet', '„versendet“ ≠ „übernommen“: Beleg bleibt in „Bereit für DATEV“')
         j = roh(page, {**k, 'cmd': 'datevSenden', 'ids': ['d1']})
@@ -218,8 +218,8 @@ def main(einzeln=True):
         ok(d1['status'] == 'geprueft' and d1['datev']['status'] == 'versendet', 'zurück → wieder „versendet“')
         page.evaluate("GsAttrappe.ST.aliases.length = 0")
         j = roh(page, {**k, 'cmd': 'datevSenden', 'ids': ['d1'], 'erneut': True})
-        ok(not j.get('ok') and 'Senden als' in j.get('err', ''), 'ohne Absender vertrieb@ wird nichts gesendet')
-        page.evaluate("GsAttrappe.ST.aliases.push('vertrieb@kuhtiq.de')")
+        ok(not j.get('ok') and 'Senden als' in j.get('err', ''), 'ohne Absender operator@ wird nichts gesendet')
+        page.evaluate("GsAttrappe.ST.aliases.push('operator@kuhtiq.de')")
         # App: Knopf erscheint, Chip „an DATEV gesendet“
         page.evaluate('async () => { SV.version = null; DATEV.geladen = false; await einLaden(); EIN.filter = "geprueft"; location.hash = "#/eingang"; route(); }')
         page.wait_for_timeout(600)

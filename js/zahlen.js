@@ -1,4 +1,4 @@
-/* KUHTIQ Belege – Zu zahlen (Eingangsrechnungen, SEPA). Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
+/* KUHTIQ Operator – Zu zahlen (Eingangsrechnungen, SEPA). Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
 // ---------- Zu zahlen (Eingangsrechnungen) ----------
 const WTAGE = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];

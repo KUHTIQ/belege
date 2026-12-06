@@ -1,4 +1,4 @@
-/* KUHTIQ Belege – Ereignisse (Eingaben, Klicks). Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
+/* KUHTIQ Operator – Ereignisse (Eingaben, Klicks). Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
 // ---------- Ereignisse ----------
 document.addEventListener('input', e => {
@@ -100,7 +100,7 @@ document.addEventListener('click', async e => {
       case 'hz-posten-neu': return hzPostenForm();
       case 'hz-erledigte': { HZ.zeigeErledigt = !HZ.zeigeErledigt; return route(); }
       case 'hz-beleg': { e.preventDefault(); return einOeffnen(btn.dataset.id); }
-      case 'sync': { if (!srvOk()) { location.hash = '#/einstellungen'; return; } const ok = await syncNow(); toast(ok ? 'Abgleich fertig – Handy und PC sind auf demselben Stand.' : 'Abgleich nicht möglich: ' + SYNC.err, !ok); return; }
+      case 'sync': { if (!srvOk()) { location.hash = '#/einstellungen'; setTimeout(srvFeldZeigen, 200); return; } const ok = await syncNow(); toast(ok ? 'Abgleich fertig – Handy und PC sind auf demselben Stand.' : 'Abgleich nicht möglich: ' + SYNC.err, !ok); return; }
       case 'srv-verbinden': return srvVerbinden($('#srvcode').value);
       case 'srv-url': { const u = $('#srvurl').value.trim().replace(/[?#].*$/, ''); if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(u)) return toast('Bitte die Web-App-URL einfügen (endet auf /exec).', true); const k = await kvGet('serverKeyNeu'); if (!k) return toast('Bitte zuerst den Server-Code kopieren (Schritt 2).', true); return srvVerbinden(u + '#' + k); }
       case 'gs-kopieren': { try { await navigator.clipboard.writeText(await serverCode()); toast('Server-Code kopiert – jetzt im Apps-Script-Editor einfügen.'); } catch { toast('Kopieren nicht möglich – bitte am PC in Chrome/Edge versuchen.', true); } return; }

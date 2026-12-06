@@ -1,4 +1,4 @@
-/* KUHTIQ Belege – Reiter „Kontoabgleich“ (Sparkasse-/Amex-CSV). Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
+/* KUHTIQ Operator – Reiter „Kontoabgleich“ (Sparkasse-/Amex-CSV). Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
 // ---------- Reiter „Kontoabgleich“: Sparkasse-/Amex-CSV im Browser abgleichen (ab 1.21.0) ----------
 // Die CSV-Datei verlässt das Gerät nicht. An den eigenen Server gehen nur Posten ohne Beleg (Datum, Empfänger, Betrag).

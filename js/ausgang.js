@@ -1,4 +1,4 @@
-/* KUHTIQ Belege – Ausgangsbelege: Listen, Editor, Kunden, Artikel, Einstellungen, Zahlungen, E-Mail, Übersicht. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
+/* KUHTIQ Operator – Ausgangsbelege: Listen, Editor, Kunden, Artikel, Einstellungen, Zahlungen, E-Mail, Übersicht. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
 // ---------- Ansicht: Belegliste ----------
 let LISTQ = '';
@@ -233,7 +233,7 @@ function viewSettings() {
   <details style="margin-top:16px"><summary class="small muted">Gefahrenbereich</summary><div class="card gefahr" style="margin-top:8px">
     <p style="margin-top:0"><b>Alle Belege löschen und Nummern neu starten</b><br><span class="small muted">Löscht alle Angebote, Aufträge, Rechnungen, Stornos, Spenden und Zahlungen – auf allen verbundenen Geräten. Kunden, Artikel und Einstellungen bleiben. Die Nummern beginnen wieder bei 0001. Vorher wird automatisch eine Sicherung heruntergeladen.</span></p>
     <button class="btn danger" data-act="reset-belege">Alle Belege löschen …</button></div></details>
-  <p class="small muted">KUHTIQ Belege ${APPVERSION} · Daten zuletzt gespeichert: ${DB.data.savedAt ? new Date(DB.data.savedAt).toLocaleString('de-DE') : '–'}</p>`;
+  <p class="small muted">KUHTIQ Operator ${APPVERSION} · Daten zuletzt gespeichert: ${DB.data.savedAt ? new Date(DB.data.savedAt).toLocaleString('de-DE') : '–'}</p>`;
 }
 
 // ---------- Zahlungen ----------

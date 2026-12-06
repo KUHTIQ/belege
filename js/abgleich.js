@@ -1,4 +1,4 @@
-/* KUHTIQ Belege – Abgleich Handy ↔ PC über den eigenen Server (Server-Code liegt in server/server.gs). Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
+/* KUHTIQ Operator – Abgleich Handy ↔ PC über den eigenen Server (Server-Code liegt in server/server.gs). Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
 // ---------- Abgleich Handy <-> PC (eigener Server per Google Apps Script, ohne Anmeldung) ----------
 let SRV = null;
@@ -123,6 +123,8 @@ function qrZeigen() {
   if (window.QRCode) return mal();
   const sc = document.createElement('script'); sc.src = 'vendor/qrcode.min.js'; sc.onload = mal; document.head.appendChild(sc);
 }
+// Ab 1.27.0: „☁ Abgleich einrichten“ springt auch dann zum Feld, wenn man schon in den Einstellungen ist.
+function srvFeldZeigen() { const f = $('#srvcode'); if (!f) return; f.scrollIntoView({ block: 'center', behavior: 'smooth' }); f.focus({ preventScroll: true }); }
 function syncSettingsHtml() {
   if (srvOk()) return `<h2>Abgleich Handy ↔ PC</h2><div class="card">
     <p style="margin-top:0"><span class="dot ok"></span>Dieses Gerät gleicht automatisch über Ihr Google Drive ab (Ordner <b>KUHTIQ Belege</b>) – nach jeder Änderung, beim Öffnen und jede Minute. Keine Anmeldung nötig. Abgeschlossene PDFs landen dort ebenfalls, sortiert nach Belegart › Jahr.</p>

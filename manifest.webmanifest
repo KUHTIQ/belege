@@ -1,7 +1,7 @@
 {
-  "name": "KUHTIQ Belege",
+  "name": "KUHTIQ Operator",
   "short_name": "KUHTIQ",
-  "description": "Angebote, Aufträge und Rechnungen der KUHTIQ GmbH",
+  "description": "Angebote, Rechnungen, Eingangsbelege und Zahlungen der KUHTIQ GmbH",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

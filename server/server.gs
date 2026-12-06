@@ -1,4 +1,4 @@
-// KUHTIQ Belege – Server für Abgleich Handy <-> PC, Mailversand und Eingangsbelege.
+// KUHTIQ Operator (früher KUHTIQ Belege) – Server für Abgleich Handy <-> PC, Mailversand und Eingangsbelege.
 // Läuft in Ihrem Google-Konto. Bitte nicht weitergeben: enthält Ihren Zugangsschlüssel.
 const SCHLUESSEL = '__KEY__';
 const ORDNER = 'KUHTIQ Belege';
@@ -31,17 +31,26 @@ const IGNORIEREN_STD = ['ionos'];
 const FEHLERDATEI = 'Fehlerprotokoll.txt';
 const MAILPROTOKOLL = 'Mailprotokoll.txt';
 const SICHERUNGEN = 'Sicherungen Server';
-const VERSION = 16;
+const VERSION = 17;
 const MAIL_TAGESLIMIT = 30;         // Versand von Rechnungen/Angeboten an Kunden je Tag
 const DATEV_TAGESLIMIT = 150;       // Versand an DATEV Upload Mail je Tag
-const DATEV_ABSENDER = 'vertrieb@' + DOMAIN;
+const DATEV_ABSENDER = 'operator@' + DOMAIN; // ab v17 (vorher vertrieb@); Kundenbelege gehen weiter von vertrieb@
+const SYSTEM_ABSENDER = 'operator@' + DOMAIN; // ab v17: eigene Hinweis-Mails (Zahltag, neue Belege, Wochenabschluss)
+const SYSTEM_NAME = 'KUHTIQ Operator';
 const DATEV_DOMAIN = /(^|\.)datev\.de$/i; // Empfangsadressen nur bei DATEV
 const AUSGANG_ORDNER = ['Angebote', 'Aufträge', 'Rechnungen', 'Sachspenden', 'Stornorechnungen'];
 
 // Einmalig ausführen (oben „Ausführen“): richtet das automatische Einsammeln alle 15 Minuten ein.
 function einrichten() { triggerPruefen(); sammelnIntern(true); analyseNachholen(30); taeglich(); }
 
-function doGet() { return ContentService.createTextOutput('KUHTIQ Belege Server läuft.'); }
+// Ab v17: eigene Hinweis-Mails an das eigene Konto, als „KUHTIQ Operator“ von operator@ (wenn als „Senden als“ eingerichtet, sonst vom Konto selbst).
+function systemMail(betreff, text) {
+  const o = { name: SYSTEM_NAME };
+  try { if (GmailApp.getAliases().map(a => a.toLowerCase()).indexOf(SYSTEM_ABSENDER) >= 0) o.from = SYSTEM_ABSENDER; } catch (x) { }
+  GmailApp.sendEmail(Session.getEffectiveUser().getEmail(), betreff, text, o);
+}
+
+function doGet() { return ContentService.createTextOutput('KUHTIQ Operator Server läuft.'); }
 
 function doPost(e) {
   let r;
@@ -120,7 +129,7 @@ function fehlversuch(cmd) {
     fehlerMerken('Zugriff', 'Anfrage mit falschem Schlüssel (Befehl ' + String(cmd).replace(/[^\w-]/g, '').slice(0, 30) + ', ' + n + ' in der letzten Stunde)', true);
     if (n >= 25 && !c.get('fehl:warn')) {
       c.put('fehl:warn', '1', 3600);
-      GmailApp.sendEmail(Session.getEffectiveUser().getEmail(), 'Warnung: viele Zugriffe mit falschem Schlüssel – KUHTIQ Belege', 'Der Server hat in der letzten Stunde ' + n + ' Anfragen mit falschem Schlüssel bekommen.\n\nDas ist harmlos, solange der Schlüssel geheim ist. Bei Verdacht: in der App unter Einstellungen › Abgleich einen neuen Server-Code erzeugen und einspielen (Schlüssel wechseln).', { name: 'KUHTIQ Belege' });
+      systemMail('Warnung: viele Zugriffe mit falschem Schlüssel – KUHTIQ Operator', 'Der Server hat in der letzten Stunde ' + n + ' Anfragen mit falschem Schlüssel bekommen.\n\nDas ist harmlos, solange der Schlüssel geheim ist. Bei Verdacht: in der App unter Einstellungen › Abgleich einen neuen Server-Code erzeugen und einspielen (Schlüssel wechseln).');
     }
   } catch (x) { }
 }
@@ -291,7 +300,7 @@ function sammelnIntern(melden) {
     if (melden) {
       const ich = Session.getEffectiveUser().getEmail();
       const zeilen = neu.map(e2 => '• ' + e2.datum + '  ' + e2.lieferant + '  ' + (e2.betrag ? e2.betrag.toFixed(2).replace('.', ',') + ' ' + e2.waehrung : '') + '  (' + e2.betreff + ')').join('\n');
-      GmailApp.sendEmail(ich, neu.length + ' neue' + (neu.length === 1 ? 'r Beleg' : ' Belege') + ' zu prüfen – KUHTIQ Belege', 'Neu eingesammelt:\n\n' + zeilen + '\n\nJetzt prüfen und Belegtyp wählen:\n' + APP, { name: 'KUHTIQ Belege' });
+      systemMail(neu.length + ' neue' + (neu.length === 1 ? 'r Beleg' : ' Belege') + ' zu prüfen – KUHTIQ Operator', 'Neu eingesammelt:\n\n' + zeilen + '\n\nJetzt prüfen und Belegtyp wählen:\n' + APP);
     }
   }
   return neu.length;
@@ -562,8 +571,8 @@ function taeglichIntern() {
   const zeile = e2 => '• ' + e2.lieferant + (e2.rnr ? ' (' + e2.rnr + ')' : '') + ': ' + geld(zahlBetrag(e2), e2.waehrung) + ' bis ' + ddmm(frist(e2)) + ((e2.zahlung.skontoBis && e2.zahlung.skontoBis >= h) ? ' – mit ' + e2.zahlung.skontoProz + ' % Skonto' : '') + (e2.zahlung.iban ? '\n   IBAN ' + e2.zahlung.iban : '') + (e2.zahlung.zweck ? ' · Zweck: ' + e2.zahlung.zweck : '');
   const summe = l => geld(l.reduce((s, e2) => s + (e2.waehrung === 'USD' ? 0 : zahlBetrag(e2)), 0));
   if (P.getProperty('zahlmail') !== '0') {
-    if (h === zt && faelligZahltag.length) GmailApp.sendEmail(ich, 'Heute überweisen: ' + faelligZahltag.length + ' Rechnung' + (faelligZahltag.length === 1 ? '' : 'en') + ' · ' + summe(faelligZahltag) + ' – KUHTIQ', 'Heute ist Überweisungstag. Fällig bis zum nächsten Zahltag:\n\n' + faelligZahltag.map(zeile).join('\n') + '\n\nSumme: ' + summe(faelligZahltag) + '\n\nIn der App abhaken oder als SEPA-Datei exportieren:\nhttps://kuhtiq.github.io/belege/#/zahlen', { name: 'KUHTIQ Belege' });
-    else if (h !== zt && dringend.length && P.getProperty('dringend:' + h) !== '1') { GmailApp.sendEmail(ich, 'Dringend vor dem Zahltag: ' + dringend.length + ' Rechnung' + (dringend.length === 1 ? '' : 'en') + ' – KUHTIQ', 'Diese Rechnungen werden vor dem nächsten Überweisungstag (' + ddmm(zt) + ') fällig bzw. das Skonto läuft ab:\n\n' + dringend.map(zeile).join('\n') + '\n\nhttps://kuhtiq.github.io/belege/#/zahlen', { name: 'KUHTIQ Belege' }); P.setProperty('dringend:' + h, '1'); }
+    if (h === zt && faelligZahltag.length) systemMail('Heute überweisen: ' + faelligZahltag.length + ' Rechnung' + (faelligZahltag.length === 1 ? '' : 'en') + ' · ' + summe(faelligZahltag) + ' – KUHTIQ', 'Heute ist Überweisungstag. Fällig bis zum nächsten Zahltag:\n\n' + faelligZahltag.map(zeile).join('\n') + '\n\nSumme: ' + summe(faelligZahltag) + '\n\nIn der App abhaken oder als SEPA-Datei exportieren:\nhttps://kuhtiq.github.io/belege/#/zahlen');
+    else if (h !== zt && dringend.length && P.getProperty('dringend:' + h) !== '1') { systemMail('Dringend vor dem Zahltag: ' + dringend.length + ' Rechnung' + (dringend.length === 1 ? '' : 'en') + ' – KUHTIQ', 'Diese Rechnungen werden vor dem nächsten Überweisungstag (' + ddmm(zt) + ') fällig bzw. das Skonto läuft ab:\n\n' + dringend.map(zeile).join('\n') + '\n\nhttps://kuhtiq.github.io/belege/#/zahlen'); P.setProperty('dringend:' + h, '1'); }
   }
   if (P.getProperty('kalender') !== '0') {
     try {
@@ -690,7 +699,7 @@ function fehlendAendern(r) {
 
 // ---------- DATEV Upload Mail (ab v13) ----------
 // Je Belegtyp eine Empfangsadresse aus DATEV Unternehmen online (Belegübersicht › Einstellungen › Upload Mail).
-// Gespeichert nur hier in den Skript-Eigenschaften, nie in der App-Datei oder im Repo. Absender: vertrieb@ (muss in DATEV bestätigt sein).
+// Gespeichert nur hier in den Skript-Eigenschaften, nie in der App-Datei oder im Repo. Absender: operator@ (ab v17, muss in DATEV bestätigt sein).
 function datevAdressen() { try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('datev:adressen') || '{}') || {}; } catch (x) { return {}; } }
 function datevAbsenderOk() { try { return GmailApp.getAliases().map(a => a.toLowerCase()).indexOf(DATEV_ABSENDER) >= 0 || Session.getEffectiveUser().getEmail().toLowerCase() === DATEV_ABSENDER; } catch (x) { return false; } }
 function datevEinstellungen(r) {
@@ -788,7 +797,7 @@ function wochenmail(test) {
     'Zur App: https://kuhtiq.github.io/belege/#/uebersicht'
   ];
   // Betreff ohne Beträge (Vorschau auf Sperrbildschirmen).
-  GmailApp.sendEmail(ich, (test ? 'Test: ' : '') + 'Wochenabschluss KW ' + kw + ' – KUHTIQ Belege', zeilen.join('\n'), { name: 'KUHTIQ Belege' });
+  systemMail((test ? 'Test: ' : '') + 'Wochenabschluss KW ' + kw + ' – KUHTIQ Operator', zeilen.join('\n'));
   mailProtokoll('Wochenmail | an ' + ich + (test ? ' (Test)' : ''));
 }
 // Freitags in der 7-Uhr-Routine: optional alles Bereite an DATEV senden, danach Wochenmail.
