@@ -14,6 +14,8 @@ document.addEventListener('input', e => {
 document.addEventListener('change', async e => {
   const el = e.target;
   if (el.dataset.act === 'z-ausw') { ZAUSW = ZAUSW || new Set(); el.checked ? ZAUSW.add(el.dataset.id) : ZAUSW.delete(el.dataset.id); return; }
+  if (el.dataset.act === 'datev-freitag') return datevFreitag(el.value === '1');
+  if (el.dataset.act === 'woche-an') return wocheAn(el.value === '1');
   if (el.dataset.act === 'z-tag' || el.dataset.act === 'z-mail' || el.dataset.act === 'z-kal') { const z = { ...(S().zahlen || {}) }; if (el.dataset.act === 'z-tag') z.tag = num(el.value); if (el.dataset.act === 'z-mail') z.mail = el.value === '1'; if (el.dataset.act === 'z-kal') z.kalender = el.value === '1'; S().zahlen = z; await save(); await zahlEinstellungenSenden(true); toast('Gespeichert'); return; }
   if (el.id === 'zkonten') { S().zahlen = { ...(S().zahlen || {}), konten: el.value.split('\n').map(x => x.trim()).filter(Boolean) }; await save(); toast('Konten gespeichert'); return; }
   if (el.dataset.act === 'ka-datei') { const f = el.files && el.files[0]; el.value = ''; if (f) kaDatei(f); return; }
@@ -54,6 +56,7 @@ document.addEventListener('keydown', e => {
 document.addEventListener('mousedown', e => { const it = e.target.closest('.drop [data-pick]'); if (it) { e.preventDefault(); const input = it.parentElement.previousElementSibling; comboPick(input.dataset.combo, it.dataset.pick, input.value.trim()); } });
 let saveT; function debounceSave() { clearTimeout(saveT); saveT = setTimeout(save, 600); }
 
+document.addEventListener('click', e => { if (e.target.matches && e.target.matches('[data-sel]')) e.target.select(); });
 document.addEventListener('click', async e => {
   const tr = !e.target.closest('[data-act]') && e.target.closest('tr[data-open],tr[data-kunde],tr[data-artikel],tr[data-ein]');
   if (tr && tr.dataset.ein) return einOeffnen(tr.dataset.ein);
@@ -81,6 +84,9 @@ document.addEventListener('click', async e => {
       case 'ein-ausw': return;
       case 'ein-alle': { const ids = (EIN.liste || []).filter(x => x.status === 'geprueft' && istBeleg(x)).map(x => x.id); EINAUSW = EINAUSW.size >= ids.length ? new Set() : new Set(ids); return route(); }
       case 'ein-hoch': return einHochgeladen();
+      case 'datev-senden': return datevSendenKnopf();
+      case 'datev-speichern': return datevSpeichern();
+      case 'woche-senden': return wochenmailJetzt();
       case 'ein-hoch-zurueck': { if (!confirm('Beleg zurück nach „Bereit für DATEV“?')) return; const j = await srv('hochgeladen', { ids: [btn.dataset.id], zurueck: true }); EIN.liste = j.liste; closeModal(); route(); setTimeout(oneDriveSpiegeln, 300); toast('Zurück in „Bereit für DATEV“.'); return; }
       case 'ein-nachtrag': location.hash = '#/hinzu'; return;
       case 'ka-filter': { KA.filter = btn.dataset.f; return route(); }

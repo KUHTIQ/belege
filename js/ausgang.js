@@ -13,7 +13,7 @@ function viewList(art) {
   <span class="grow"></span>${art === 'rechnung' && offen ? `<span class="muted">Offen: <b>${eur(offen)}</b></span>` : ''}
   <button class="btn pri" data-act="new" data-art="${art}">+ Neue${{ angebot: 's Angebot', auftrag: 'r Auftrag', rechnung: ' Rechnung', spende: ' Sachspende' }[art]}</button></div>
   ${rows.length ? `<table class="list"><thead><tr><th>Nummer</th><th>Kunde</th><th class="hide-m">Datum</th><th class="r">Brutto</th><th>Status</th></tr></thead><tbody>
-  ${rows.map(b => `<tr data-open="${b.id}"><td class="mono">${b.nummer ? esc(b.nummer) : '<span class="muted">Entwurf</span>'}${b.art === 'storno' ? ' <span class="small muted">Storno</span>' : ''}</td>
+  ${rows.map(b => `<tr data-open="${esc(b.id)}"><td class="mono">${b.nummer ? esc(b.nummer) : '<span class="muted">Entwurf</span>'}${b.art === 'storno' ? ' <span class="small muted">Storno</span>' : ''}</td>
     <td>${esc(kundeName(kundeById(b.kundeId)) || (b.adresse || [])[0] || '—')}</td><td class="hide-m">${dde(b.datum)}</td>
     <td class="r mono">${eur(calc(b).brutto)}</td><td>${chipFor(b)}</td></tr>`).join('')}
   </tbody></table>` : `<div class="empty">${q ? 'Nichts gefunden.' : `Noch keine ${ARTPL[art]}. Mit „+ Neu…“ legen Sie die erste an.`}</div>`}`;
@@ -32,12 +32,12 @@ function viewEditor(b) {
     const acts = [];
     if (b.art === 'angebot') { acts.push(`<button class="btn" data-act="convert" data-to="auftrag">In Auftrag umwandeln</button>`, `<button class="btn gold" data-act="convert" data-to="rechnung">In Rechnung umwandeln</button>`); if (b.status === 'offen') acts.push(`<button class="btn" data-act="status" data-s="abgelehnt">Abgelehnt</button>`); }
     if (b.art === 'auftrag') acts.push(`<button class="btn gold" data-act="convert" data-to="rechnung">In Rechnung umwandeln</button>`);
-    if (b.art === 'rechnung' && b.status === 'offen') acts.push(`<button class="btn gold" data-act="zahlung" data-id="${b.id}">Zahlung erfassen</button>`);
+    if (b.art === 'rechnung' && b.status === 'offen') acts.push(`<button class="btn gold" data-act="zahlung" data-id="${esc(b.id)}">Zahlung erfassen</button>`);
     if (b.art === 'rechnung' && b.status !== 'storniert') acts.push(`<button class="btn danger" data-act="storno">Stornieren</button>`);
     acts.unshift(`<button class="btn pri" data-act="mail">✉ Per E-Mail senden</button>`);
     banner = `<div class="banner lock"><span>🔒 <b>${ART[b.art]} ${esc(b.nummer)}</b> ist abgeschlossen und kann nicht mehr geändert werden.</span><span class="grow"></span>${acts.join('')}</div>`;
   }
-  const links = [src && `aus ${ART[src.art]} <a href="#/beleg/${src.id}">${esc(src.nummer || 'Entwurf')}</a>`, ...kinder.map(x => `→ ${ART[x.art]} <a href="#/beleg/${x.id}">${esc(x.nummer || 'Entwurf')}</a>`)].filter(Boolean);
+  const links = [src && `aus ${ART[src.art]} <a href="#/beleg/${esc(src.id)}">${esc(src.nummer || 'Entwurf')}</a>`, ...kinder.map(x => `→ ${ART[x.art]} <a href="#/beleg/${esc(x.id)}">${esc(x.nummer || 'Entwurf')}</a>`)].filter(Boolean);
   return `<div class="bar"><a class="btn sm" href="#/belege/${b.art === 'storno' ? 'rechnung' : b.art}">← ${ARTPL[b.art === 'storno' ? 'rechnung' : b.art]}</a><span class="grow"></span>${links.length ? `<span class="small muted">${links.join(' · ')}</span>` : ''}</div>
   <h1>${ART[b.art]} ${b.nummer ? esc(b.nummer) : `<span class="muted" style="font-weight:400">Entwurf – wird ${esc(previewNumber(b.art))}</span>`} ${chipFor(b)}</h1>
   ${banner}
@@ -47,9 +47,9 @@ function viewEditor(b) {
         ${lock ? `<div class="addr">${esc(addressLines(b).join('\n'))}</div>` : `<div class="combo"><input id="kq" placeholder="Kunde suchen…" value="${esc(kundeName(k))}" data-combo="kunde" autocomplete="off"><div class="drop" id="kdrop" hidden></div></div>
         ${k ? `<div class="addr">${esc(kundeAddress(k).join('\n'))}</div>` : ''}`}
       </div>
-      <div><label>${b.art === 'angebot' ? 'Angebotsdatum' : 'Datum'}</label><input type="date" value="${b.datum}" data-f="datum" ${ro}></div>
-      ${b.art === 'rechnung' ? `<div><label>Leistungs-/Lieferdatum</label><input type="date" value="${b.leistungsdatum}" data-f="leistungsdatum" ${ro} placeholder=""><div class="small muted">leer = Rechnungsdatum</div></div>` : ''}
-      ${b.art === 'angebot' ? `<div><label>Gültig bis</label><input type="date" value="${b.gueltigBis}" data-f="gueltigBis" ${ro}></div>` : ''}
+      <div><label>${b.art === 'angebot' ? 'Angebotsdatum' : 'Datum'}</label><input type="date" value="${esc(b.datum)}" data-f="datum" ${ro}></div>
+      ${b.art === 'rechnung' ? `<div><label>Leistungs-/Lieferdatum</label><input type="date" value="${esc(b.leistungsdatum)}" data-f="leistungsdatum" ${ro} placeholder=""><div class="small muted">leer = Rechnungsdatum</div></div>` : ''}
+      ${b.art === 'angebot' ? `<div><label>Gültig bis</label><input type="date" value="${esc(b.gueltigBis)}" data-f="gueltigBis" ${ro}></div>` : ''}
     </div>
 
     <h2>Positionen</h2>
@@ -124,7 +124,7 @@ function viewKunden() {
   const rows = DB.data.kunden.filter(k => !q || norm(Object.values(k).join(' ')).includes(q)).sort((a, b) => kundeName(a).localeCompare(kundeName(b), 'de'));
   return `<h1>Kunden</h1><div class="bar"><input class="search" placeholder="Suchen…" value="${esc(KQ)}" data-f="kq"><span class="grow"></span><button class="btn pri" data-act="kunde-new">+ Neuer Kunde</button></div>
   ${rows.length ? `<table class="list"><thead><tr><th>Nr.</th><th>Name</th><th class="hide-m">Ort</th><th class="hide-m">E-Mail</th><th>Art</th></tr></thead><tbody>
-  ${rows.map(k => `<tr data-kunde="${k.id}"><td class="mono">${esc(k.kundennr)}</td><td>${esc(kundeName(k))}</td><td class="hide-m">${esc([k.plz, k.ort].filter(Boolean).join(' '))}</td><td class="hide-m">${esc(k.email)}</td><td><span class="chip">${k.typ === 'firma' ? 'Firma' : 'Privat'}</span></td></tr>`).join('')}
+  ${rows.map(k => `<tr data-kunde="${esc(k.id)}"><td class="mono">${esc(k.kundennr)}</td><td>${esc(kundeName(k))}</td><td class="hide-m">${esc([k.plz, k.ort].filter(Boolean).join(' '))}</td><td class="hide-m">${esc(k.email)}</td><td><span class="chip">${k.typ === 'firma' ? 'Firma' : 'Privat'}</span></td></tr>`).join('')}
   </tbody></table>` : '<div class="empty">Keine Kunden gefunden.</div>'}`;
 }
 function kundeForm(k, onSave, isNew = !k) {
@@ -161,7 +161,7 @@ function viewArtikel() {
   const rows = DB.data.artikel.filter(a => !q || norm([a.nr, a.name, a.beschreibung].join(' ')).includes(q)).sort((a, b) => a.name.localeCompare(b.name, 'de'));
   return `<h1>Artikel</h1><div class="bar"><input class="search" placeholder="Suchen…" value="${esc(AQ)}" data-f="aq"><span class="grow"></span><button class="btn pri" data-act="artikel-new">+ Neuer Artikel</button></div>
   ${rows.length ? `<table class="list"><thead><tr><th class="hide-m">Nr.</th><th>Bezeichnung</th><th class="r">VK netto</th><th class="r hide-m">EK 🔒</th><th class="r hide-m">Rabatt</th><th class="hide-m">USt.</th></tr></thead><tbody>
-  ${rows.map(a => `<tr data-artikel="${a.id}"><td class="mono hide-m">${esc(a.nr)}</td><td>${esc(a.name)}</td><td class="r mono">${eur(a.vk)}</td><td class="r mono hide-m muted">${num(a.ek) ? eur(a.ek) : '–'}</td><td class="r hide-m">${num(a.rabatt) ? fmt(a.rabatt) + ' %' : ''}</td><td class="hide-m">${a.steuer} %</td></tr>`).join('')}
+  ${rows.map(a => `<tr data-artikel="${esc(a.id)}"><td class="mono hide-m">${esc(a.nr)}</td><td>${esc(a.name)}</td><td class="r mono">${eur(a.vk)}</td><td class="r mono hide-m muted">${num(a.ek) ? eur(a.ek) : '–'}</td><td class="r hide-m">${num(a.rabatt) ? fmt(a.rabatt) + ' %' : ''}</td><td class="hide-m">${a.steuer} %</td></tr>`).join('')}
   </tbody></table>` : '<div class="empty">Keine Artikel gefunden.</div>'}`;
 }
 function artikelForm(a) {
@@ -185,7 +185,7 @@ function artikelForm(a) {
 
 // ---------- Einstellungen ----------
 function viewSettings() {
-  setTimeout(speicherAnzeigen, 0);
+  setTimeout(speicherAnzeigen, 0); setTimeout(datevEinstellungenZeigen, 0);
   const s = S(), F = s.firma, n = s.nummern, t = s.texte;
   const f = (path, lab, val, cls = '') => `<div class="${cls}"><label>${lab}</label><input data-s="${path}" value="${esc(val)}"></div>`;
   return `<h1>Einstellungen</h1>
@@ -199,7 +199,7 @@ function viewSettings() {
     : '<p style="margin:0">Dieser Browser kann nicht direkt in Ordner speichern. Bitte am PC Chrome oder Edge verwenden. Bis dahin: regelmäßig unten „Sicherung exportieren“.</p>'}
   </div>
   ${syncSettingsHtml()}
-  ${srvOk() ? einSettingsHtml() + zahlSettingsHtml() : ''}
+  ${srvOk() ? einSettingsHtml() + zahlSettingsHtml() + '<div id="datevbox"></div>' : ''}
   <h2>Firma &amp; Briefpapier</h2><div class="card grid g3">
     ${f('firma.name', 'Firmenname', F.name)}${f('firma.strasse', 'Straße', F.strasse)}${f('firma.plzOrt', 'PLZ Ort', F.plzOrt)}
     ${f('firma.gf', 'Geschäftsführer', F.gf)}${f('firma.registergericht', 'Registergericht', F.registergericht)}${f('firma.hrb', 'Handelsregister', F.hrb)}
@@ -272,10 +272,10 @@ function zahlungForm(b) {
 function zahlungenHtml(b) {
   if (!istRechnung(b)) return '';
   const z = b.zahlungen || [], o = offenBetrag(b);
-  return `<div class="card"><b>Zahlungen</b>${z.length ? z.map(x => `<div class="zrow"><span>${dde(x.datum)} · ${esc(x.art || '')}${x.notiz ? ' · ' + esc(x.notiz) : ''}</span><span class="mono">${eur(x.betrag)} <button class="btn sm" data-act="zdel" data-z="${x.id}" title="Zahlung löschen">✕</button></span></div>`).join('') : `<div class="small muted" style="margin:6px 0">${b.status === 'bezahlt' ? 'Als bezahlt markiert.' : 'Noch keine Zahlung erfasst.'}</div>`}
+  return `<div class="card"><b>Zahlungen</b>${z.length ? z.map(x => `<div class="zrow"><span>${dde(x.datum)} · ${esc(x.art || '')}${x.notiz ? ' · ' + esc(x.notiz) : ''}</span><span class="mono">${eur(x.betrag)} <button class="btn sm" data-act="zdel" data-z="${esc(x.id)}" title="Zahlung löschen">✕</button></span></div>`).join('') : `<div class="small muted" style="margin:6px 0">${b.status === 'bezahlt' ? 'Als bezahlt markiert.' : 'Noch keine Zahlung erfasst.'}</div>`}
   <div class="zrow" style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px"><span>Offen</span><b class="mono">${eur(o)}</b></div>
   <div class="small muted">Fällig am ${dde(faellig(b))}</div>
-  ${b.status !== 'storniert' && o > 0.005 ? `<button class="btn gold" style="width:100%;margin-top:8px" data-act="zahlung" data-id="${b.id}">Zahlung erfassen</button>` : ''}</div>`;
+  ${b.status !== 'storniert' && o > 0.005 ? `<button class="btn gold" style="width:100%;margin-top:8px" data-act="zahlung" data-id="${esc(b.id)}">Zahlung erfassen</button>` : ''}</div>`;
 }
 let ZF = 'offen';
 function viewZahlungen() {
@@ -291,11 +291,11 @@ function viewZahlungen() {
   <div class="kpis"><div class="kpi"><span>Offen gesamt</span><b>${eur(offen)}</b></div><div class="kpi warn"><span>davon überfällig</span><b>${eur(ueber)}</b></div><div class="kpi"><span>Zahlungseingang ${y}</span><b>${eur(eing)}</b></div></div>
   <div class="bar"><div class="tabs">${tab('offen', 'Offen')}${tab('bezahlt', 'Bezahlt')}${tab('alle', 'Alle')}</div><span class="grow"></span><button class="btn" data-act="csv">Als Tabelle exportieren (Excel)</button></div>
   ${rows.length ? `<table class="list"><thead><tr><th>Rechnung</th><th>Kunde</th><th class="hide-m">Datum</th><th class="hide-m">Fällig</th><th class="r hide-m">Betrag</th><th class="r hide-m">Bezahlt</th><th class="r">Offen</th><th>Status</th><th></th></tr></thead><tbody>
-  ${rows.map(b => `<tr data-open="${b.id}"><td class="mono">${esc(b.nummer)}</td><td>${esc(kundeVon(b))}</td><td class="hide-m">${dde(b.datum)}</td><td class="hide-m">${dde(faellig(b))}</td><td class="r mono hide-m">${eur(calc(b).brutto)}</td><td class="r mono hide-m">${eur(bezahltAnz(b))}</td><td class="r mono">${eur(offenBetrag(b))}</td><td>${chipFor(b)}</td><td>${offenBetrag(b) > 0.005 ? `<button class="btn sm gold" data-act="zahlung" data-id="${b.id}">Zahlung</button>` : ''}</td></tr>`).join('')}
+  ${rows.map(b => `<tr data-open="${esc(b.id)}"><td class="mono">${esc(b.nummer)}</td><td>${esc(kundeVon(b))}</td><td class="hide-m">${dde(b.datum)}</td><td class="hide-m">${dde(faellig(b))}</td><td class="r mono hide-m">${eur(calc(b).brutto)}</td><td class="r mono hide-m">${eur(bezahltAnz(b))}</td><td class="r mono">${eur(offenBetrag(b))}</td><td>${chipFor(b)}</td><td>${offenBetrag(b) > 0.005 ? `<button class="btn sm gold" data-act="zahlung" data-id="${esc(b.id)}">Zahlung</button>` : ''}</td></tr>`).join('')}
   </tbody></table>` : '<div class="empty">Keine Rechnungen in dieser Ansicht.</div>'}`;
 }
 function exportCsv() {
-  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const q = csvZelle;
   const head = ['Rechnung', 'Datum', 'Fällig', 'Kunde', 'Netto', 'USt', 'Brutto', 'Bezahlt', 'Offen', 'Status', 'Bezug'];
   const lines = DB.data.belege.filter(b => (b.art === 'rechnung' || b.art === 'storno') && b.status !== 'entwurf').sort((a, b) => a.nummer.localeCompare(b.nummer)).map(b => {
     const c = calc(b), re = b.art === 'rechnung';
@@ -338,7 +338,7 @@ function tokenHolen() {
 }
 function sigGmail() { return (S().mail.sigQuelle || 'gmail') === 'gmail'; }
 function mailText(v, b) { return platzhalter(v.text, b) + (sigGmail() ? '\n\nMit freundlichen Grüßen' : '\n\nMit freundlichen Grüßen\n' + S().firma.gf + '\n\n' + (S().mail.signatur || '')); }
-function htmlZuText(h) { const d = document.createElement('div'); d.innerHTML = h.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(div|p|tr|li)>/gi, '\n'); return (d.textContent || '').replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trim(); }
+function htmlZuText(h) { const d = new DOMParser().parseFromString('<div>' + String(h || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(div|p|tr|li)>/gi, '\n') + '</div>', 'text/html'); return (d.body.textContent || '').replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trim(); }
 let GSIG = null;
 async function gmailSignatur(token) {
   if (!sigGmail()) return '';
@@ -354,7 +354,7 @@ async function gmailSignatur(token) {
 function mailForm(b) {
   const k = kundeById(b.kundeId), vl = vorlagenFuer(b), v = vl[0] || { betreff: '{nummer}', text: '{anrede}\n\n' };
   gisLaden().catch(() => { });
-  const opts = vl.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('') || '<option value="">(keine Vorlage)</option>';
+  const opts = vl.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('') || '<option value="">(keine Vorlage)</option>';
   modal(`<h2>${ART[b.art]} ${esc(b.nummer)} per E-Mail senden</h2>
   <form class="grid g2" id="mf"><div><label>An</label><input type="email" name="an" value="${esc(k?.email || '')}" placeholder="kunde@beispiel.de"></div>
   <div><label>Kopie an (optional)</label><input type="email" name="cc"></div>
@@ -443,7 +443,7 @@ function mailSettingsHtml() {
     <div class="span2"><label>Signatur</label><select data-s="mail.sigQuelle"><option value="gmail" ${(m.sigQuelle || 'gmail') === 'gmail' ? 'selected' : ''}>Gmail-Signatur der Von-Adresse übernehmen (empfohlen)</option><option value="eigen" ${m.sigQuelle === 'eigen' ? 'selected' : ''}>Eigene Signatur (Feld unten)</option></select>
       <div class="small muted" style="margin-top:4px">Bei „Gmail“ wird die Signatur genommen, die in Gmail für die Von-Adresse hinterlegt ist, inkl. Logo und Formatierung. Änderungen machen Sie nur noch in Gmail.</div></div>
     <div class="span2"><label>Eigene Signatur (nur wenn oben „Eigene“ gewählt)</label><textarea data-s="mail.signatur" style="min-height:90px">${esc(m.signatur)}</textarea></div>
-    <div class="span2"><label>Vorlagen</label>${(m.vorlagen || []).map(v => `<div class="zrow" style="border-bottom:1px solid var(--line)"><span><b>${esc(v.name)}</b> <span class="small muted">· ${esc(v.betreff)}</span></span><button class="btn sm" data-act="vorlage-edit" data-id="${v.id}">Bearbeiten</button></div>`).join('')}
+    <div class="span2"><label>Vorlagen</label>${(m.vorlagen || []).map(v => `<div class="zrow" style="border-bottom:1px solid var(--line)"><span><b>${esc(v.name)}</b> <span class="small muted">· ${esc(v.betreff)}</span></span><button class="btn sm" data-act="vorlage-edit" data-id="${esc(v.id)}">Bearbeiten</button></div>`).join('')}
     <button class="btn" style="margin-top:10px" data-act="vorlage-new">+ Neue Vorlage</button></div>
   </div>`;
 }
@@ -474,6 +474,7 @@ function viewUebersicht() {
   let lauf = 0; const offenVerlauf = brutto.map((v, i) => (lauf += v - eingang[i], Math.max(0, lauf)));
   return `${zfl.length ? `<div class="banner${zg.ueber.length || zg.dringend.length ? ' err' : ''}"><span><b>${zfl.length} Rechnung${zfl.length === 1 ? '' : 'en'} bis ${WTAGE[zahlTag()]}, ${dde(zg.zt)} zu zahlen</b> (${eur(zfl.reduce((s2, e) => s2 + (e.waehrung === 'USD' ? 0 : zBetrag(e)), 0))})${zg.ueber.length ? ` – davon ${zg.ueber.length} überfällig` : ''}.</span><a class="btn pri sm" href="#/zahlen">Ansehen</a></div>` : ''}${einNeu ? `<div class="banner"><span><b>${einNeu} neue${einNeu === 1 ? 'r Eingangsbeleg' : ' Eingangsbelege'}</b> zu prüfen.</span><a class="btn pri sm" href="#/eingang">Jetzt prüfen</a></div>` : ''}<div class="bar"><h1 style="margin:0">Übersicht</h1><span class="grow"></span><select data-act="uj" style="width:auto">${jahre.map(j => `<option ${j === y ? 'selected' : ''}>${j}</option>`).join('')}</select></div>
   <div class="kpis">${kpiKachel(`Umsatz netto ${y}`, eur(sum(umsatz)), umsatz.slice(0, bis))}${kpiKachel(`Umsatz brutto ${y}`, eur(sum(brutto)), brutto.slice(0, bis))}${kpiKachel(`Zahlungseingang ${y}`, eur(sum(eingang)), eingang.slice(0, bis))}${kpiKachel('Offene Posten', eur(offen), offenVerlauf.slice(0, bis), 'warn')}${kpiKachel(`Rechnungen ${y}`, re.filter(b => b.art === 'rechnung').length, anzRe.slice(0, bis))}${kpiKachel('Angebote angenommen', `${angOk} von ${ang.length}`, anzAng.slice(0, bis))}</div>
+  ${wocheKachelHtml()}
   <div class="card"><b>Umsatz netto und Zahlungseingang je Monat</b><div class="legend"><span class="lg a"></span>Umsatz netto <span class="lg b"></span>Zahlungseingang</div>${barChart(umsatz, eingang)}</div>
   <h2>Top-Kunden ${y} (netto)</h2><div class="card">${top.length ? top.map(([k, v]) => `<div class="hbar"><span>${esc(k)}</span><div><i style="width:${Math.max(2, v / topMax * 100)}%"></i></div><b class="mono">${eur(v)}</b></div>`).join('') : '<div class="muted">Noch keine Rechnungen in diesem Jahr.</div>'}</div>`;
 }

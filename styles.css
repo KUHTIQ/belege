@@ -402,3 +402,7 @@ html[data-theme="dunkel"] select option{background:var(--card-solid,var(--card))
   .einbox > .einprev iframe{flex:1;height:auto;min-height:0}
   .modal .box.wide > .actions{flex-shrink:0;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
 }
+
+/* 1.25.8: Wochenabschluss – auffällige Werte (zusätzlich zum Text) */
+.zrow .warnwert { color: var(--st-check-fg); font-weight: 600; }
+html[data-theme="dunkel"] .zrow .warnwert { color: #F2BD65; }

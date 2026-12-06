@@ -1,0 +1,119 @@
+/* KUHTIQ Belege – DATEV Upload Mail und Wochenabschluss (ab 1.25.8, braucht Server v13).
+   Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html.
+   Alles bleibt ausgeblendet, bis der Server v13 meldet (DATEV zusätzlich erst mit mindestens einer Adresse).
+   Die DATEV-Empfangsadressen liegen nur im eigenen Google-Server (Skript-Eigenschaften), nie in der App-Datei. */
+'use strict';
+
+// ---------- Server-Version (einmal je Sitzung) ----------
+const SV = { version: null, laeuft: null };
+function srvVersion() {
+  if (!srvOk()) return Promise.resolve(0);
+  if (SV.version !== null) return Promise.resolve(SV.version);
+  if (!SV.laeuft) SV.laeuft = srv('ping').then(j => (SV.version = Number(j.version) || 0)).catch(() => 0).finally(() => { SV.laeuft = null; });
+  return SV.laeuft;
+}
+
+// ---------- DATEV Upload Mail ----------
+const DATEV = { geladen: false, laedt: false, adressen: {}, freitag: false, absender: '', absenderOk: false, err: '' };
+const datevAktiv = () => DATEV.geladen && Object.keys(DATEV.adressen).length > 0;
+async function datevLaden(neu) {
+  if (!srvOk() || DATEV.laedt || (DATEV.geladen && !neu)) return false;
+  DATEV.laedt = true;
+  try {
+    if ((await srvVersion()) < 13) return false;
+    const j = await srv('datevEinstellungen', {});
+    Object.assign(DATEV, { geladen: true, adressen: j.adressen || {}, freitag: !!j.freitag, absender: j.absender || '', absenderOk: !!j.absenderOk, err: '' });
+    return true;
+  } catch (e) { DATEV.err = e.message; return false; }
+  finally { DATEV.laedt = false; }
+}
+// Im Reiter „Bereit für DATEV“: nach dem Laden einmal neu zeichnen, damit der Knopf erscheint.
+function datevImEingang() { if (!DATEV.geladen) datevLaden().then(neu => { if (neu && datevAktiv() && location.hash.startsWith('#/eingang') && $('#modal').hidden) route(); }); }
+function datevBannerHtml() {
+  if (!datevAktiv()) return `<div class="banner">Nach dem Hochladen zu DATEV Unternehmen online: Belege anhaken und <button class="btn sm pri" data-act="ein-hoch">Als hochgeladen markieren</button> <button class="btn sm" data-act="ein-alle">alle an/aus</button><br><span class="small muted">Sie wandern dann nach „3 Hochgeladen › Jahr › Quartal › Belegtyp“.</span></div>`;
+  return `<div class="banner"><span>Belege anhaken und <button class="btn sm pri" data-act="datev-senden">An DATEV senden</button> – je Beleg eine Mail an die Upload-Mail-Adresse des Belegtyps. Sind sie in DATEV Unternehmen online angekommen: anhaken und <button class="btn sm" data-act="ein-hoch">Als übernommen markieren</button> <button class="btn sm" data-act="ein-alle">alle an/aus</button><br><span class="small muted">„gesendet“ heißt noch nicht übernommen – erst „Als übernommen markieren“ legt sie nach „3 Hochgeladen“.</span></span></div>`;
+}
+function datevChip(e) {
+  const d = e.datev; if (!d) return '';
+  if (d.status === 'versendet') return ` <span class="chip offen" title="${esc('gesendet am ' + dde(String(d.versendetAm || '').slice(0, 10)) + ' an ' + (d.an || ''))}">an DATEV gesendet</span>`;
+  if (d.status === 'uebernommen') return '';
+  const f = (d.protokoll || []).slice(-1)[0];
+  return f && f.aktion === 'Fehler' ? ` <span class="chip storniert" title="${esc(f.text || '')}">DATEV-Fehler</span>` : '';
+}
+async function datevSendenKnopf() {
+  const l = (EIN.liste || []).filter(x => EINAUSW.has(x.id) && x.status === 'geprueft' && istBeleg(x));
+  if (!l.length) return toast('Bitte zuerst Belege anhaken.', true);
+  const ohne = l.filter(x => !DATEV.adressen[x.typ]), schon = l.filter(x => x.datev && x.datev.status === 'versendet');
+  let erneut = false;
+  if (schon.length) erneut = confirm(`${schon.length} der angehakten Belege wurde${schon.length === 1 ? '' : 'n'} schon an DATEV gesendet.\n\nOK = trotzdem noch einmal senden, Abbrechen = diese auslassen.`);
+  const ids = l.filter(x => DATEV.adressen[x.typ] && (erneut || !schon.includes(x))).map(x => x.id);
+  if (!ids.length) return toast(ohne.length ? 'Für diese Belegtypen ist noch keine DATEV-Adresse eingetragen (Einstellungen › DATEV Upload Mail).' : 'Nichts zu senden.', true);
+  if (!confirm(`${ids.length} Beleg${ids.length === 1 ? '' : 'e'} an DATEV senden?${ohne.length ? `\n\n${ohne.length} ohne DATEV-Adresse für ihren Belegtyp werden ausgelassen.` : ''}`)) return;
+  toast('Wird an DATEV gesendet …');
+  try {
+    const j = await srv('datevSenden', { ids, erneut });
+    EIN.liste = j.liste; EINAUSW = new Set(); route();
+    const gut = j.ergebnis.filter(x => x.ok).length, schlecht = j.ergebnis.filter(x => !x.ok);
+    toast(`${gut} an DATEV gesendet.` + (schlecht.length ? ` ${schlecht.length} nicht: ${[...new Set(schlecht.map(x => x.err))].join('; ')}` : ''), !!schlecht.length);
+  } catch (err) { toast('Senden an DATEV fehlgeschlagen: ' + err.message, true); }
+}
+// Einstellungen › DATEV Upload Mail + Wochenmail (Inhalt wird nachgeladen)
+async function datevEinstellungenZeigen() {
+  const box = $('#datevbox'); if (!box) return;
+  if (!srvOk()) { box.innerHTML = ''; return; }
+  const v = await srvVersion();
+  if (!$('#datevbox')) return;
+  if (v < 13) { box.innerHTML = `<h2>DATEV Upload Mail &amp; Wochenabschluss</h2><div class="card small muted">Braucht das Server-Update (v13). Bis dahin wie bisher von Hand hochladen.</div>`; return; }
+  await datevLaden(true);
+  let woche = null; try { woche = await srv('wochenabschluss', {}); } catch { }
+  if (!$('#datevbox')) return;
+  box.innerHTML = `<h2>DATEV Upload Mail</h2><div class="card">
+    ${DATEV.err ? `<div class="banner err"><span>${esc(DATEV.err)}</span></div>` : ''}
+    <p class="small muted" style="margin-top:0">In DATEV Unternehmen online: Belegübersicht › Einstellungen › Upload Mail › Konfigurieren. Dort je Belegtyp die Empfangsadresse kopieren und hier eintragen. Die Adressen werden nur im eigenen Google-Server gespeichert. Leer lassen = dieser Belegtyp wird nicht gesendet.</p>
+    <div class="grid g2">${einTypen().map(t => `<div><label>${esc(t)}</label><input type="email" data-datev="${esc(t)}" value="${esc(DATEV.adressen[t] || '')}" placeholder="Adresse aus DATEV" autocomplete="off"></div>`).join('')}</div>
+    <div class="grid g2" style="margin-top:10px"><div><label>Freitags um 7 Uhr automatisch senden</label><select data-act="datev-freitag"><option value="0" ${DATEV.freitag ? '' : 'selected'}>aus (nur per Knopf)</option><option value="1" ${DATEV.freitag ? 'selected' : ''}>an – alles aus „Bereit für DATEV“</option></select></div>
+    <div class="small ${DATEV.absenderOk ? 'muted' : ''}" style="align-self:end">${DATEV.absenderOk ? '✓ Absender ' + esc(DATEV.absender) + ' ist eingerichtet. In DATEV muss er als Absender bestätigt sein.' : '⚠ Absender ' + esc(DATEV.absender || 'vertrieb@') + ' ist im Google-Konto nicht als „Senden als“-Adresse eingerichtet – Senden geht erst danach.'}</div></div>
+    <p style="margin-bottom:0"><button class="btn pri" data-act="datev-speichern">DATEV-Adressen speichern</button></p></div>
+  <h2>Wochenabschluss</h2><div class="card grid g2">
+    <div><label>Wochenmail freitags um 7 Uhr</label><select data-act="woche-an"><option value="1" ${!woche || woche.an ? 'selected' : ''}>an</option><option value="0" ${woche && !woche.an ? 'selected' : ''}>aus</option></select></div>
+    <div class="small muted" style="align-self:end">Geht nur an dein eigenes Konto. Betreff ohne Beträge. Test: Übersicht › Wochenabschluss › „Wochenmail jetzt senden“.</div></div>`;
+}
+async function datevSpeichern() {
+  const adressen = {}; document.querySelectorAll('[data-datev]').forEach(i => { if (i.value.trim()) adressen[i.dataset.datev] = i.value.trim(); });
+  try { const j = await srv('datevEinstellungen', { adressen }); Object.assign(DATEV, { geladen: true, adressen: j.adressen || {}, err: '' }); toast(Object.keys(DATEV.adressen).length + ' DATEV-Adresse(n) gespeichert.'); datevEinstellungenZeigen(); }
+  catch (e) { toast(e.message, true); }
+}
+async function datevFreitag(an) { try { const j = await srv('datevEinstellungen', { freitag: an }); DATEV.freitag = !!j.freitag; toast(an ? 'Freitags werden bereite Belege automatisch an DATEV gesendet.' : 'Automatisches Senden aus.'); } catch (e) { toast(e.message, true); } }
+
+// ---------- Wochenabschluss ----------
+// Kundenrechnungen rechnet die App (die Daten liegen hier) und meldet sie dem Server für die Freitagsmail.
+function kundenKennzahlen() {
+  const re = DB.data.belege.filter(b => b.status !== 'entwurf' && istRechnung(b) && offenBetrag(b) > 0.005), ueber = re.filter(b => zahlStatus(b) === 'ueberfaellig');
+  const s = l => r2(l.reduce((x, b) => x + offenBetrag(b), 0));
+  return { offen: re.length, offenSumme: s(re), ueberfaellig: ueber.length, ueberfaelligSumme: s(ueber) };
+}
+let KZ_GEMELDET = 0;
+async function kennzahlenMelden(sofort) {
+  if (!srvOk() || (!sofort && Date.now() - KZ_GEMELDET < 30 * 60e3)) return;
+  if ((await srvVersion()) < 13) return;
+  try { await srv('kennzahlen', { kennzahlen: kundenKennzahlen() }); KZ_GEMELDET = Date.now(); } catch { }
+}
+const WOCHE = { daten: null, laedt: false, err: '' };
+function wocheKachelHtml() {
+  if (!srvOk() || SV.version === null || SV.version < 13) { if (srvOk() && SV.version === null) srvVersion().then(v => { if (v >= 13 && location.hash.startsWith('#/uebersicht')) route(); }); return ''; }
+  if (!WOCHE.daten && !WOCHE.laedt && !WOCHE.err) { WOCHE.laedt = true; srv('wochenabschluss', {}).then(j => { WOCHE.daten = j.zahlen; }).catch(e => { WOCHE.err = e.message; }).finally(() => { WOCHE.laedt = false; if (location.hash.startsWith('#/uebersicht') && $('#modal').hidden) route(); }); }
+  const z = WOCHE.daten, k = kundenKennzahlen();
+  const zeile = (t, w, warn) => `<div class="zrow"><span>${t}</span><span class="mono${warn ? ' warnwert' : ''}">${w}</span></div>`;
+  return `<h2>Wochenabschluss</h2><div class="card">${WOCHE.err ? `<div class="small muted">Nicht ladbar: ${esc(WOCHE.err)}</div>` : !z ? '<div class="small muted">Wird geladen …</div>' : `
+    ${zeile('Neu eingegangen (7 Tage)', z.neu)}${zeile('Noch „Zu prüfen“', z.zuPruefen, z.zuPruefen > 0)}
+    ${zeile(`Zu zahlen bis ${WTAGE[zahlTag()]}, ${dde(z.zahltag)}`, `${z.zahlen.anzahl} · ${eur(z.zahlen.summe)}`)}${zeile('Überfällig', z.ueberfaellig.anzahl ? `${z.ueberfaellig.anzahl} · ${eur(z.ueberfaellig.summe)}` : '0', z.ueberfaellig.anzahl > 0)}
+    ${zeile('Bereit für DATEV, noch nicht gesendet', z.datevBereit)}${zeile('An DATEV gesendet, noch nicht übernommen', z.datevVersendet, z.datevVersendet > 0)}
+    ${zeile('Fehlende Belege offen', z.fehlend, z.fehlend > 0)}${zeile('Offene Kundenrechnungen', `${k.offen} · ${eur(k.offenSumme)}`)}${zeile('davon überfällig', k.ueberfaellig ? `${k.ueberfaellig} · ${eur(k.ueberfaelligSumme)}` : '0', k.ueberfaellig > 0)}`}
+    <p style="margin-bottom:0"><button class="btn sm" data-act="woche-senden">Wochenmail jetzt senden</button> <span class="small muted">geht nur an dein eigenes Konto</span></p></div>`;
+}
+async function wochenmailJetzt() {
+  if (!confirm('Wochenmail jetzt an dein eigenes Konto senden (Test)?')) return;
+  try { await kennzahlenMelden(true); const j = await srv('wochenabschluss', { senden: true }); WOCHE.daten = j.zahlen; route(); toast('Wochenmail gesendet.'); }
+  catch (e) { toast('Wochenmail fehlgeschlagen: ' + e.message, true); }
+}
+async function wocheAn(an) { try { await srv('wochenabschluss', { an }); toast(an ? 'Wochenmail freitags an.' : 'Wochenmail aus.'); } catch (e) { toast(e.message, true); } }

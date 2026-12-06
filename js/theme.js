@@ -1,0 +1,2 @@
+/* Darstellung: Standard dunkel; Wahl unter Einstellungen (gespeichert in diesem Browser), ?theme=hell|dunkel setzt sie ebenfalls */
+(function () { var t = 'dunkel'; try { var q = new URLSearchParams(location.search).get('theme'); if (q === 'hell' || q === 'dunkel') localStorage.setItem('kuhtiq-theme', q); if (localStorage.getItem('kuhtiq-theme') === 'hell') t = 'hell'; } catch (e) {} document.documentElement.dataset.theme = t; if (t === 'dunkel') document.querySelector('meta[name=theme-color]').content = '#07110E'; })();

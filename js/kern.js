@@ -1,12 +1,16 @@
 /* KUHTIQ Belege – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 /* KUHTIQ Belege – Kern: Hilfen, Datenmodell, Speicher, Rechnen, Kunden, Nummern, Belege, Router, Modal, Combo-Suche. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
-const APPVERSION = '1.25.7';
+const APPVERSION = '1.25.8';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Sicherheit (1.25.8): CSV-Zelle gegen Formel-Einschleusung (Excel/LibreOffice), sichere Dateiart für Vorschauen, IBAN-Prüfung
+const csvZelle = v => { let t = String(v ?? ''); if (/^[=+\-@\t\r]/.test(t) && !/^-?\d[\d.,]*$/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"`; };
+const sicherTyp = (typ, name) => { const t = String(typ || '').toLowerCase(), n = String(name || '').toLowerCase(); if (/^application\/pdf\b/.test(t) || (!t && /\.pdf$/.test(n))) return 'application/pdf'; const m = t.match(/^image\/(png|jpeg|jpg|gif|webp|heic|heif)\b/); if (m) return 'image/' + (m[1] === 'jpg' ? 'jpeg' : m[1]); if (/^(application|text)\/xml\b/.test(t) || (!t && /\.xml$/.test(n))) return 'application/xml'; return 'application/octet-stream'; };
+const ibanOk = v => { const s = String(v || '').replace(/\s/g, '').toUpperCase(); if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(s)) return false; const r = (s.slice(4) + s.slice(0, 4)).replace(/[A-Z]/g, c => c.charCodeAt(0) - 55); let m = 0; for (const ch of r) m = (m * 10 + +ch) % 97; return m === 1; };
 const r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
 const num = v => { if (typeof v === 'number') return isFinite(v) ? v : 0; let s = String(v ?? '').trim().replace(/[\s€%]/g, ''); if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.'); const n = parseFloat(s); return isFinite(n) ? n : 0; };
 const fmt = (n, max = 2) => num(n).toLocaleString('de-DE', { minimumFractionDigits: Math.min(2, max), maximumFractionDigits: max });
@@ -292,11 +296,11 @@ function comboUpdate(input) {
   let items;
   if (type === 'kunde') {
     items = DB.data.kunden.filter(k => !q || norm([kundeName(k), k.ort, k.kundennr, k.nachname].join(' ')).includes(q)).slice(0, 12)
-      .map(k => `<div data-pick="${k.id}"><span>${esc(kundeName(k))}</span><span class="small muted">${esc(k.ort)}</span></div>`);
+      .map(k => `<div data-pick="${esc(k.id)}"><span>${esc(kundeName(k))}</span><span class="small muted">${esc(k.ort)}</span></div>`);
     items.push(`<div data-pick="__new"><b>+ Neuen Kunden anlegen${q ? ': „' + esc(input.value) + '“' : ''}</b></div>`);
   } else {
     items = DB.data.artikel.filter(a => !q || norm([a.nr, a.name].join(' ')).includes(q)).slice(0, 12)
-      .map(a => `<div data-pick="${a.id}"><span>${esc(a.name)}</span><span class="small muted">${eur(a.vk)}</span></div>`);
+      .map(a => `<div data-pick="${esc(a.id)}"><span>${esc(a.name)}</span><span class="small muted">${eur(a.vk)}</span></div>`);
     if (q) items.push(`<div data-pick="__free"><span>Freie Position: <b>${esc(input.value)}</b></span></div>`);
   }
   drop.innerHTML = items.join(''); drop.hidden = !items.length;

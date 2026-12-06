@@ -65,7 +65,7 @@ function syncNow() {
       DB.data = merged; await kvSet('data', DB.data);
       doppelteNummernWarnen();
       if (changed && FS.ok) { try { await folderWrite(); } catch { } }
-      SYNC.state = 'ok'; SYNC.last = new Date(); SYNC.err = '';
+      SYNC.state = 'ok'; SYNC.last = new Date(); SYNC.err = ''; kennzahlenMelden();
       if (nochmal) syncSoon();
       if (changed) { if (CUR) CUR = belegById(CUR.id) || CUR; const ae = document.activeElement; if (!(ae && ae.matches && ae.matches('input,textarea,select')) && $('#modal').hidden) route(); }
       return true;
@@ -95,7 +95,7 @@ async function srvVerbinden(code) {
   const c = codeLesen(code);
   if (!c) return toast('Das ist kein gültiger Verbindungscode. Er sieht so aus: https://script.google.com/…/exec#Schlüssel', true);
   const alt = SRV; SRV = c;
-  try { const j = await srv('ping'); await kvSet('server', c); toast('Verbunden mit Google Drive von ' + j.konto + '.'); route(); await syncNow(); }
+  try { const j = await srv('ping'); if (!/@kuhtiq\.de$/i.test(String(j.konto || '')) && !confirm('Achtung: Dieser Server gehört zum Google-Konto „' + (j.konto || 'unbekannt') + '“, nicht zu @kuhtiq.de. Trotzdem verbinden?')) throw new Error('abgebrochen'); await kvSet('server', c); toast('Verbunden mit Google Drive von ' + j.konto + '.'); route(); await syncNow(); }
   catch (e) { SRV = alt; toast('Verbindung fehlgeschlagen: ' + e.message, true); }
 }
 async function verbindenAusHash() {
@@ -103,6 +103,7 @@ async function verbindenAusHash() {
   history.replaceState(null, '', location.pathname + '#/einstellungen');
   const c = codeLesen(decodeURIComponent(vm[1]));
   if (!c) { toast('Der Verbindungslink ist ungültig.', true); return route(); }
+  if (srvOk() && (SRV.url !== c.url || SRV.key !== c.key) && !confirm('Dieses Gerät ist schon mit einem Server verbunden.\n\nWirklich auf den Server aus diesem Link umstellen? Nur bestätigen, wenn du den Link selbst erzeugt hast.')) return route();
   if (!srvOk() || SRV.url !== c.url || SRV.key !== c.key) await kvSet('syncBase', null);
   await srvVerbinden(codeVon(c));
 }
@@ -123,7 +124,7 @@ function syncSettingsHtml() {
     <h3 style="margin:18px 0 6px;font-size:15px">Weiteres Gerät verbinden</h3>
     <p class="small muted" style="margin-top:0">QR-Code mit der Handy-Kamera scannen – oder den Link auf dem anderen Gerät öffnen. Den Link nur an eigene Geräte geben.</p>
     <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center"><div id="qr" style="background:#fff;padding:8px;border-radius:8px"></div>
-    <div style="flex:1;min-width:220px"><input readonly value="${esc(geraeteLink())}" onclick="this.select()"><button class="btn" style="margin-top:8px" data-act="link-kopieren">Link kopieren</button>
+    <div style="flex:1;min-width:220px"><input readonly value="${esc(geraeteLink())}" data-sel="1"><button class="btn" style="margin-top:8px" data-act="link-kopieren">Link kopieren</button>
     <button class="btn danger" style="margin-top:8px" data-act="srv-trennen">Dieses Gerät trennen</button></div></div>
   </div>`;
   return `<h2>Abgleich Handy ↔ PC</h2><div class="card">

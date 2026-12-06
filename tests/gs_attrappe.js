@@ -3,7 +3,7 @@
    GsAttrappe.starten(code) ersetzt fetch() für script.google.com. Jeder Aufruf lädt den Code neu
    (wie bei Apps Script: Merker wie REG_MERK gelten nur je Aufruf). */
 (function () {
-  const ST = { dateien: {}, ordner: new Set(['']), props: {}, threads: {}, msgThread: {}, labels: new Set(), pdfText: {}, nr: 0, aufrufe: [] };
+  const ST = { dateien: {}, ordner: new Set(['']), props: {}, threads: {}, msgThread: {}, labels: new Set(), pdfText: {}, nr: 0, aufrufe: [], mails: [], aliases: ['vertrieb@kuhtiq.de'], cache: {} };
   const neueId = () => 'f' + (++ST.nr);
   const kind = (pfad, n) => (pfad ? pfad + '/' : '') + n;
   const it = l => { let i = 0; return { hasNext: () => i < l.length, next: () => l[i++] }; };
@@ -17,11 +17,11 @@
   }
   function datei(id) {
     const d = ST.dateien[id]; if (!d) throw new Error('Datei fehlt: ' + id);
-    return { getId: () => id, getName: () => d.name, setName: n => { d.name = n; }, getMimeType: () => d.typ, moveTo: o => { d.ordner = o._pfad; }, setTrashed: () => { d.ordner = '#papierkorb'; }, setContent: t => { d.bytes = enc(t); }, getBlob: () => blob(d.bytes, d.typ, d.name) };
+    return { getId: () => id, getName: () => d.name, setName: n => { d.name = n; }, getMimeType: () => d.typ, moveTo: o => { d.ordner = o._pfad; }, setTrashed: () => { d.ordner = '#papierkorb'; }, setContent: t => { d.bytes = enc(t); }, getBlob: () => blob(d.bytes, d.typ, d.name), getParents: () => it([ordner(d.ordner)]), makeCopy: (n, o) => { const id2 = neueId(); ST.dateien[id2] = { name: n, typ: d.typ, bytes: d.bytes, ordner: o._pfad }; return datei(id2); } };
   }
   function ordner(pfad) {
     return {
-      _pfad: pfad,
+      _pfad: pfad, getId: () => 'o:' + pfad,
       getFoldersByName: n => it(ST.ordner.has(kind(pfad, n)) ? [ordner(kind(pfad, n))] : []),
       createFolder: n => { ST.ordner.add(kind(pfad, n)); return ordner(kind(pfad, n)); },
       getFilesByName: n => it(Object.keys(ST.dateien).filter(id => ST.dateien[id].ordner === pfad && ST.dateien[id].name === n).map(datei)),
@@ -38,15 +38,15 @@
   const google = {
     DriveApp: { getRootFolder: () => ordner(''), getFileById: datei },
     Drive: { Files: { create: () => { throw new Error('keine Texterkennung im Test'); } } },
-    GmailApp: { getMessageById: m => ({ getThread: () => thread(ST.msgThread[m] || 't-' + m), getSubject: () => '', getPlainBody: () => '' }), getUserLabelByName: n => ST.labels.has(n) ? lbl(n) : null, createLabel: n => { ST.labels.add(n); return lbl(n); }, search: () => [], sendEmail: () => { } },
+    GmailApp: { getMessageById: m => ({ getThread: () => thread(ST.msgThread[m] || 't-' + m), getSubject: () => '', getPlainBody: () => '' }), getUserLabelByName: n => ST.labels.has(n) ? lbl(n) : null, createLabel: n => { ST.labels.add(n); return lbl(n); }, search: () => [], getAliases: () => ST.aliases.slice(), sendEmail: (an, betreff, text, o) => { ST.mails.push({ an, betreff, text, o: o || {} }); } },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in ST.props ? ST.props[k] : null), setProperty: (k, v) => { ST.props[k] = String(v); }, getProperties: () => ({ ...ST.props }) }) },
     LockService: { getScriptLock: () => ({ waitLock: () => { }, tryLock: () => true, releaseLock: () => { } }) },
-    CacheService: { getScriptCache: () => ({ get: () => null, put: () => { } }) },
+    CacheService: { getScriptCache: () => ({ get: k => (k in ST.cache ? ST.cache[k] : null), put: (k, v) => { ST.cache[k] = String(v); } }) },
     Session: { getEffectiveUser: () => ({ getEmail: () => 'test@example.org' }) },
     ScriptApp: { getProjectTriggers: () => [{ getHandlerFunction: () => 'sammeln' }, { getHandlerFunction: () => 'taeglich' }] },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: t => ({ _t: t, setMimeType() { return this; } }) },
     Utilities: {
-      formatDate: (d, tz, f) => f.replace('yyyy', d.getFullYear()).replace('MM', zwei(d.getMonth() + 1)).replace('dd', zwei(d.getDate())).replace('HH', zwei(d.getHours())).replace('mm', zwei(d.getMinutes())).replace('ss', zwei(d.getSeconds())),
+      formatDate: (d, tz, f) => f === 'u' ? String(d.getDay() || 7) : f === 'w' ? String(Math.ceil((((d - new Date(d.getFullYear(), 0, 1)) / 864e5) + 1) / 7)) : f.replace('yyyy', d.getFullYear()).replace('MM', zwei(d.getMonth() + 1)).replace('dd', zwei(d.getDate())).replace('HH', zwei(d.getHours())).replace('mm', zwei(d.getMinutes())).replace('ss', zwei(d.getSeconds())),
       newBlob: blob, getUuid: () => crypto.randomUUID(), base64Decode: s => Uint8Array.from(atob(s), c => c.charCodeAt(0)),
       base64Encode: a => btoa(String.fromCharCode(...a)), computeDigest: (alg, bytes) => { const h = new Array(16).fill(7); bytes.forEach((b, i) => { h[i % 16] = (h[i % 16] * 31 + b + i) & 255; }); return h; }, DigestAlgorithm: { MD5: 'md5' }
     },

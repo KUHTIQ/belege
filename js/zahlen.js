@@ -70,12 +70,13 @@ function zBezahltForm(e) {
 const sepaTxt = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ß/g, 'ss').replace(/[^A-Za-z0-9 /\-?:().,'+]/g, ' ').replace(/\s+/g, ' ').trim();
 function sepaDatei(l, datum) {
   const F = S().firma, x = s => sepaTxt(s).replace(/&/g, '+'), summe = l.reduce((s2, e) => s2 + zBetrag(e), 0).toFixed(2), id = 'KUHTIQ' + Date.now();
-  const tx = l.map((e, i) => `<CdtTrfTxInf><PmtId><EndToEndId>${x((einRnr(e) || 'BELEG' + (i + 1))).slice(0, 35) || 'NOTPROVIDED'}</EndToEndId></PmtId><Amt><InstdAmt Ccy="EUR">${zBetrag(e).toFixed(2)}</InstdAmt></Amt><Cdtr><Nm>${x(e.zahlung.empfaenger || e.lieferant).slice(0, 70)}</Nm></Cdtr><CdtrAcct><Id><IBAN>${e.zahlung.iban}</IBAN></Id></CdtrAcct><RmtInf><Ustrd>${x(e.zahlung.zweck || ('Rechnung ' + einRnr(e))).slice(0, 140)}</Ustrd></RmtInf></CdtTrfTxInf>`).join('');
+  const tx = l.map((e, i) => `<CdtTrfTxInf><PmtId><EndToEndId>${x((einRnr(e) || 'BELEG' + (i + 1))).slice(0, 35) || 'NOTPROVIDED'}</EndToEndId></PmtId><Amt><InstdAmt Ccy="EUR">${zBetrag(e).toFixed(2)}</InstdAmt></Amt><Cdtr><Nm>${x(e.zahlung.empfaenger || e.lieferant).slice(0, 70)}</Nm></Cdtr><CdtrAcct><Id><IBAN>${String(e.zahlung.iban).replace(/\s/g, '').toUpperCase()}</IBAN></Id></CdtrAcct><RmtInf><Ustrd>${x(e.zahlung.zweck || ('Rechnung ' + einRnr(e))).slice(0, 140)}</Ustrd></RmtInf></CdtTrfTxInf>`).join('');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09"><CstmrCdtTrfInitn><GrpHdr><MsgId>${id}</MsgId><CreDtTm>${new Date().toISOString().slice(0, 19)}</CreDtTm><NbOfTxs>${l.length}</NbOfTxs><CtrlSum>${summe}</CtrlSum><InitgPty><Nm>${x(F.name)}</Nm></InitgPty></GrpHdr><PmtInf><PmtInfId>${id}-1</PmtInfId><PmtMtd>TRF</PmtMtd><BtchBookg>true</BtchBookg><NbOfTxs>${l.length}</NbOfTxs><CtrlSum>${summe}</CtrlSum><PmtTpInf><SvcLvl><Cd>SEPA</Cd></SvcLvl></PmtTpInf><ReqdExctnDt><Dt>${datum}</Dt></ReqdExctnDt><Dbtr><Nm>${x(F.name)}</Nm></Dbtr><DbtrAcct><Id><IBAN>${String(F.iban).replace(/\s/g, '')}</IBAN></Id></DbtrAcct><DbtrAgt><FinInstnId><Othr><Id>NOTPROVIDED</Id></Othr></FinInstnId></DbtrAgt><ChrgBr>SLEV</ChrgBr>${tx}</PmtInf></CstmrCdtTrfInitn></Document>`;
 }
 async function zSepa() {
-  const l = zOffen().filter(e => ZAUSW && ZAUSW.has(e.id) && e.zahlung.iban && e.waehrung !== 'USD' && zBetrag(e) > 0);
+  const alle = zOffen().filter(e => ZAUSW && ZAUSW.has(e.id) && e.zahlung.iban && e.waehrung !== 'USD' && zBetrag(e) > 0), l = alle.filter(e => ibanOk(e.zahlung.iban));
+  if (l.length < alle.length) toast(`${alle.length - l.length} Rechnung(en) mit ungültiger IBAN ausgelassen – bitte IBAN im Beleg prüfen.`, true);
   if (!l.length) return toast('Keine Rechnung mit IBAN ausgewählt.', true);
   const datum = today();
   download(new Blob([sepaDatei(l, datum)], { type: 'application/xml' }), `Sammelueberweisung ${datum} KUHTIQ.xml`);
@@ -85,7 +86,7 @@ async function zSepa() {
   }
 }
 function zCsv() {
-  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const q = csvZelle;
   const rows = (EIN.liste || []).filter(e => eingeordnet(e)).sort((a, b) => a.datum.localeCompare(b.datum)).map(e => { const z = e.zahlung || {}; return [dde(e.datum), e.lieferant, einRnr(e), EIN_ARTKURZ[einArt(e)], e.typ || '', String(num(e.betrag).toFixed(2)).replace('.', ','), e.waehrung || 'EUR', z.status === 'bezahlt' ? 'bezahlt' : z.status === 'automatisch' ? 'Lastschrift' : z.status === 'offen' ? 'offen' : '', dde(z.faellig || ''), dde(z.bezahltAm || ''), z.konto || '', z.bezahltBetrag !== undefined ? String(num(z.bezahltBetrag).toFixed(2)).replace('.', ',') : '', e.dateiname].map(q).join(';'); });
   const head = ['Belegdatum', 'Lieferant', 'Rechnungsnr', 'Art', 'Belegtyp', 'Betrag', 'Währung', 'Zahlstatus', 'Fällig', 'Bezahlt am', 'Konto', 'Bezahlt Betrag', 'Datei'].map(q).join(';');
   download(new Blob(['﻿' + [head, ...rows].join('\r\n')], { type: 'text/csv' }), `Eingangsbelege und Zahlungen ${today()}.csv`);
@@ -112,7 +113,7 @@ function viewSuche() {
   <div class="bar"><input class="search" id="suchq" placeholder="Rechnungsnummer, Kunde, Lieferant, Artikel, Betrag, Datum …" value="${esc(SUCHQ)}" data-f="suchq" style="max-width:none;flex:1"></div>
   ${!worte.length ? '<div class="empty">Suchbegriff eingeben – durchsucht eigene Belege (Angebote, Aufträge, Rechnungen, Spenden) und alle Eingangsbelege.</div>' : `
   <h2>Eigene Belege (${eigene.length})</h2>
-  ${eigene.length ? `<table class="list"><thead><tr><th>Nummer</th><th>Kunde</th><th class="hide-m">Art</th><th class="hide-m">Datum</th><th class="r">Brutto</th><th>Status</th></tr></thead><tbody>${eigene.slice(0, 100).map(b => `<tr data-open="${b.id}"><td class="mono">${esc(b.nummer || 'Entwurf')}</td><td>${esc(kundeName(kundeById(b.kundeId)) || (b.adresse || [])[0] || '—')}</td><td class="hide-m">${ART[b.art]}</td><td class="hide-m">${dde(b.datum)}</td><td class="r mono">${eur(calc(b).brutto)}</td><td>${chipFor(b)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Keine Treffer.</div>'}
+  ${eigene.length ? `<table class="list"><thead><tr><th>Nummer</th><th>Kunde</th><th class="hide-m">Art</th><th class="hide-m">Datum</th><th class="r">Brutto</th><th>Status</th></tr></thead><tbody>${eigene.slice(0, 100).map(b => `<tr data-open="${esc(b.id)}"><td class="mono">${esc(b.nummer || 'Entwurf')}</td><td>${esc(kundeName(kundeById(b.kundeId)) || (b.adresse || [])[0] || '—')}</td><td class="hide-m">${ART[b.art]}</td><td class="hide-m">${dde(b.datum)}</td><td class="r mono">${eur(calc(b).brutto)}</td><td>${chipFor(b)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Keine Treffer.</div>'}
   <h2>Eingangsbelege (${ein.length})</h2>
   ${!srvOk() ? '<div class="empty">Eingangsbelege sind erst nach Einrichtung des Abgleichs durchsuchbar.</div>' : !EIN.liste ? '<div class="empty">Eingangsbelege werden geladen …</div>' : ein.length ? `<table class="list"><thead><tr><th>Datum</th><th>Lieferant</th><th class="hide-m">Rechnungsnr.</th><th class="hide-m">Typ</th><th class="r">Betrag</th><th>Status</th></tr></thead><tbody>${ein.slice(0, 100).map(e => `<tr data-ein="${esc(e.id)}"><td class="mono">${dde(e.datum)}</td><td>${esc(e.lieferant)}</td><td class="hide-m mono small">${esc(einRnr(e))}</td><td class="hide-m small">${esc(e.typ || '')}</td><td class="r mono">${einBetrag(e)}</td><td>${e.status === 'geprueft' ? '<span class="chip bezahlt">geprüft</span>' : e.status === 'aussortiert' ? '<span class="chip storniert">aussortiert</span>' : e.status === 'eigen' ? '<span class="chip">selbst ablegen</span>' : '<span class="chip offen">prüfen</span>'}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Keine Treffer.</div>'}`}`;
 }

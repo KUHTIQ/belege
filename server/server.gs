@@ -12,6 +12,14 @@ const NACHTRAG = 'Nachträge';
 const FEHLEND = 'fehlende-belege.json';
 const IGNORIEREN_STD = ['ionos'];
 const FEHLERDATEI = 'Fehlerprotokoll.txt';
+const MAILPROTOKOLL = 'Mailprotokoll.txt';
+const SICHERUNGEN = 'Sicherungen Server';
+const VERSION = 13;
+const MAIL_TAGESLIMIT = 30;         // Versand von Rechnungen/Angeboten an Kunden je Tag
+const DATEV_TAGESLIMIT = 150;       // Versand an DATEV Upload Mail je Tag
+const DATEV_ABSENDER = 'vertrieb@' + DOMAIN;
+const DATEV_DOMAIN = /(^|\.)datev\.de$/i; // Empfangsadressen nur bei DATEV
+const AUSGANG_ORDNER = ['Angebote', 'Aufträge', 'Rechnungen', 'Sachspenden', 'Stornorechnungen'];
 
 // Einmalig ausführen (oben „Ausführen“): richtet das automatische Einsammeln alle 15 Minuten ein.
 function einrichten() { triggerPruefen(); sammelnIntern(true); analyseNachholen(30); taeglich(); }
@@ -21,33 +29,41 @@ function doGet() { return ContentService.createTextOutput('KUHTIQ Belege Server 
 function doPost(e) {
   let r;
   try { r = JSON.parse(e.postData.contents); } catch (x) { return aus({ ok: false, err: 'Ungültige Anfrage' }); }
-  if (r.key !== SCHLUESSEL) { fehlerMerken('Zugriff', 'Anfrage mit falschem Schlüssel (Befehl ' + String(r.cmd).slice(0, 30) + ')', true); return aus({ ok: false, err: 'Falscher Schlüssel' }); }
+  if (!r || typeof r !== 'object' || !schluesselOk(r.key)) { fehlversuch(r && r.cmd); return aus({ ok: false, err: 'Falscher Schlüssel' }); }
   const lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
     try { triggerPruefen(); } catch (x) { }
-    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: 12 });
+    if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: VERSION });
     if (r.cmd === 'fehlerprotokoll') { const f = datei([FEHLERDATEI]); return aus({ ok: true, text: f ? f.getBlob().getDataAsString('UTF-8') : '' }); }
-    if (r.cmd === 'get') { const f = datei(r.pfad); return aus({ ok: true, data: f ? f.getBlob().getDataAsString('UTF-8') : null, ver: ver(r.pfad) }); }
+    if (r.cmd === 'get') { pfadPruefen(r.pfad, 'daten'); const f = datei(r.pfad); return aus({ ok: true, data: f ? f.getBlob().getDataAsString('UTF-8') : null, ver: ver(r.pfad) }); }
     if (r.cmd === 'put') {
-      if (r.ver !== undefined && r.ver !== ver(r.pfad)) return aus({ ok: false, konflikt: true });
+      pfadPruefen(r.pfad, 'daten');
+      if (typeof r.text !== 'string' || r.text.length > 20e6) throw new Error('Daten fehlen oder zu groß');
+      try { const d = JSON.parse(r.text); if (!d || typeof d !== 'object' || !Array.isArray(d.belege)) throw 0; } catch (x) { throw new Error('Daten sind kein gültiger Stand der App'); }
+      if (r.ver === undefined || r.ver !== ver(r.pfad)) return aus({ ok: false, konflikt: true });
+      tagesSicherung(r.pfad);
       schreiben(r.pfad, Utilities.newBlob(r.text, 'application/json', name(r.pfad)), r.text);
       return aus({ ok: true, ver: ver(r.pfad, true) });
     }
-    if (r.cmd === 'pdf') { schreiben(r.pfad, Utilities.newBlob(Utilities.base64Decode(r.b64), 'application/pdf', name(r.pfad))); return aus({ ok: true }); }
-    if (r.cmd === 'gibts') return aus({ ok: true, ja: !!datei(r.pfad) });
+    if (r.cmd === 'pdf') { pfadPruefen(r.pfad, 'pdf'); pdfPruefen(r.b64); schreiben(r.pfad, Utilities.newBlob(Utilities.base64Decode(r.b64), 'application/pdf', name(r.pfad))); return aus({ ok: true }); }
+    if (r.cmd === 'gibts') { pfadPruefen(r.pfad, 'pdf'); return aus({ ok: true, ja: !!datei(r.pfad) }); }
     if (r.cmd === 'mail') return aus(mail(r));
     if (r.cmd === 'eingang') return aus({ ok: true, liste: vorschlaege(register()), ab: abDatum(), ignorieren: ignorierListe(), fehlend: fehlendListe() });
     if (r.cmd === 'fehlend') return aus({ ok: true, liste: fehlendAendern(r) });
     if (r.cmd === 'eingangSammeln') { if (r.ab) PropertiesService.getScriptProperties().setProperty('ab', r.ab); const n = sammelnIntern(false) + nachtraegeOrdner(); return aus({ ok: true, neu: n, liste: vorschlaege(register()), ab: abDatum(), ignorieren: ignorierListe() }); }
     if (r.cmd === 'eingangDatei') { const e2 = register().find(x => x.id === r.id); if (!e2) throw new Error('Beleg nicht gefunden'); const b = DriveApp.getFileById(e2.datei).getBlob(); return aus({ ok: true, typ: b.getContentType(), b64: Utilities.base64Encode(b.getBytes()) }); }
     if (r.cmd === 'eingangSetzen') { const e2 = setzen(r); return aus({ ok: true, eintrag: e2, liste: vorschlaege(register()), fehlend: r.posten || r.postenGeaendert ? fehlendListe() : undefined }); }
-    if (r.cmd === 'nachtrag') { const l = register(), b = Utilities.newBlob(Utilities.base64Decode(r.b64), r.typ || 'application/pdf', r.name || 'Beleg.pdf'); const x = nachtragAnlegen(b, l, r.bezahlt); registerSpeichern(l); return aus({ ok: true, doppelt: x.doppelt || null, eintrag: x.eintrag || null, liste: vorschlaege(l) }); }
+    if (r.cmd === 'nachtrag') { const l = register(), b = Utilities.newBlob(Utilities.base64Decode(String(r.b64 || '')), dateiTyp(r.typ, r.name), sauber(r.name || 'Beleg.pdf').slice(0, 150) || 'Beleg.pdf'); const x = nachtragAnlegen(b, l, r.bezahlt); registerSpeichern(l); return aus({ ok: true, doppelt: x.doppelt || null, eintrag: x.eintrag || null, liste: vorschlaege(l) }); }
     if (r.cmd === 'hochgeladen') return aus({ ok: true, anzahl: hochgeladen(r.ids || [], r.datum, r.zurueck), liste: vorschlaege(register()) });
     if (r.cmd === 'ignorieren') { if (r.liste) PropertiesService.getScriptProperties().setProperty('ignorieren', JSON.stringify(r.liste.map(x => String(x).toLowerCase().trim()).filter(Boolean))); return aus({ ok: true, ignorieren: ignorierListe() }); }
     if (r.cmd === 'zahlungSetzen') return aus({ ok: true, eintrag: zahlungSetzen(r), liste: register() });
     if (r.cmd === 'eingangAnalyse') { const l = register(), e2 = l.find(x => x.id === r.id); if (!e2) throw new Error('Beleg nicht gefunden'); analysieren(e2, true); registerSpeichern(l); return aus({ ok: true, eintrag: e2, liste: l }); }
     if (r.cmd === 'zahlEinstellungen') { const P = PropertiesService.getScriptProperties(); if (r.zahltag !== undefined) P.setProperty('zahltag', String(r.zahltag)); if (r.kalender !== undefined) P.setProperty('kalender', r.kalender ? '1' : '0'); if (r.zahlmail !== undefined) P.setProperty('zahlmail', r.zahlmail ? '1' : '0'); if (r.jetzt) taeglich(); return aus({ ok: true, zahltag: zahltag() }); }
     if (r.cmd === 'lieferantenKorrigieren') return aus({ ok: true, geaendert: lieferantenKorrigieren(), liste: register() });
+    if (r.cmd === 'datevEinstellungen') return aus(Object.assign({ ok: true }, datevEinstellungen(r)));
+    if (r.cmd === 'datevSenden') { const erg = datevSenden(r.ids || [], !!r.erneut); return aus({ ok: true, ergebnis: erg, liste: vorschlaege(register()) }); }
+    if (r.cmd === 'kennzahlen') { kennzahlenMerken(r.kennzahlen); return aus({ ok: true }); }
+    if (r.cmd === 'wochenabschluss') { if (r.an !== undefined) PropertiesService.getScriptProperties().setProperty('wochenmail', r.an ? '1' : '0'); if (r.senden) wochenmail(true); return aus({ ok: true, zahlen: wochenZahlen(), an: wochenmailAn() }); }
     if (r.cmd === 'lieferantenAnalyse') return aus({ ok: true, liste: lieferantenAnalyse() });
     return aus({ ok: false, err: 'Unbekannter Befehl' });
   } catch (x) {
@@ -69,6 +85,80 @@ function fehlerMerken(wo, x, selten) {
   } catch (y) { }
 }
 function aus(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+
+// ---------- Sicherheit (ab v13) ----------
+// Schlüssel zeitkonstant vergleichen (keine Rückschlüsse über die Antwortzeit).
+function schluesselOk(k) {
+  if (typeof k !== 'string' || SCHLUESSEL.length < 20 || SCHLUESSEL === '__' + 'KEY__') return false;
+  let d = k.length ^ SCHLUESSEL.length;
+  for (let i = 0; i < SCHLUESSEL.length; i++) d |= SCHLUESSEL.charCodeAt(i) ^ (k.charCodeAt(i % Math.max(1, k.length)) || 0);
+  return d === 0;
+}
+// Fehlversuche zählen und protokollieren; bei vielen Fehlversuchen Warnmail an das eigene Konto (höchstens 1× je Stunde).
+// Der Schlüssel hat ~140 Bit – Durchprobieren ist aussichtslos; die Zählung dient der Erkennung.
+function fehlversuch(cmd) {
+  try {
+    const c = CacheService.getScriptCache(), n = Number(c.get('fehl:n') || 0) + 1;
+    c.put('fehl:n', String(n), 3600);
+    fehlerMerken('Zugriff', 'Anfrage mit falschem Schlüssel (Befehl ' + String(cmd).replace(/[^\w-]/g, '').slice(0, 30) + ', ' + n + ' in der letzten Stunde)', true);
+    if (n >= 25 && !c.get('fehl:warn')) {
+      c.put('fehl:warn', '1', 3600);
+      GmailApp.sendEmail(Session.getEffectiveUser().getEmail(), 'Warnung: viele Zugriffe mit falschem Schlüssel – KUHTIQ Belege', 'Der Server hat in der letzten Stunde ' + n + ' Anfragen mit falschem Schlüssel bekommen.\n\nDas ist harmlos, solange der Schlüssel geheim ist. Bei Verdacht: in der App unter Einstellungen › Abgleich einen neuen Server-Code erzeugen und einspielen (Schlüssel wechseln).', { name: 'KUHTIQ Belege' });
+    }
+  } catch (x) { }
+}
+// Pfade: nur Namen (keine leeren, keine Steuerzeichen, keine Schrägstriche).
+// „daten“ = JSON-Datei direkt in „KUHTIQ Belege“; „pdf“ = Ausgangsbeleg-Ordner/Jahr/Datei.pdf. Eingangsbelege und Register sind so nicht erreichbar.
+function pfadPruefen(p, art) {
+  const ok = Array.isArray(p) && p.length >= 1 && p.length <= 4 && p.every(t => typeof t === 'string' && t.trim() && t.length <= 150 && !/[\/\\\u0000-\u001f]/.test(t) && t !== '.' && t !== '..');
+  if (!ok) throw new Error('Ungültiger Pfad');
+  if (art === 'daten' && !(p.length === 1 && /\.json$/i.test(p[0]))) throw new Error('Ungültiger Pfad');
+  if (art === 'pdf' && !(p.length === 3 && AUSGANG_ORDNER.indexOf(p[0]) >= 0 && /^\d{4}$/.test(p[1]) && /\.pdf$/i.test(p[2]))) throw new Error('Ungültiger Pfad');
+}
+function pdfPruefen(b64) {
+  if (typeof b64 !== 'string' || !b64 || b64.length > 20e6) throw new Error('PDF fehlt oder ist zu groß');
+  const kopf = Utilities.newBlob(Utilities.base64Decode(b64.slice(0, 12))).getDataAsString();
+  if (kopf.indexOf('%PDF') !== 0) throw new Error('Datei ist kein PDF');
+}
+// Dateiart für hochgeladene Belege: nur PDF, Bilder und XML (E-Rechnung) – nie HTML/SVG.
+function dateiTyp(typ, name) {
+  const t = String(typ || '').toLowerCase(), n = String(name || '').toLowerCase();
+  if (/^application\/pdf\b/.test(t) || (!t && /\.pdf$/.test(n))) return 'application/pdf';
+  const m = t.match(/^image\/(png|jpe?g|gif|webp|heic|heif)\b/); if (m) return 'image/' + m[1].replace('jpg', 'jpeg');
+  if (/^(application|text)\/xml\b/.test(t) || /\.xml$/.test(n)) return 'application/xml';
+  return 'application/octet-stream';
+}
+// Vor dem Überschreiben der App-Daten einmal täglich eine Kopie anlegen (Ordner „Sicherungen Server“, die letzten 30 bleiben).
+function tagesSicherung(p) {
+  try {
+    const P = PropertiesService.getScriptProperties(), k = 'sich:' + p.join('/'), h = heute();
+    if (P.getProperty(k) === h) return;
+    const f = datei(p); if (!f) return;
+    const d = ordner([SICHERUNGEN], true), stamm = name(p).replace(/\.json$/i, '');
+    f.makeCopy(stamm + ' ' + h + '.json', d);
+    const alle = [], it = d.getFiles(); while (it.hasNext()) { const x = it.next(); if (x.getName().indexOf(stamm + ' ') === 0) alle.push(x); }
+    alle.sort((a, b) => b.getName().localeCompare(a.getName())).slice(30).forEach(x => x.setTrashed(true));
+    P.setProperty(k, h);
+  } catch (x) { fehlerMerken('Sicherung', x); }
+}
+// Protokoll aller Mails, die der Server verschickt (ohne Inhalt): Kunde, DATEV, Wochenmail.
+function mailProtokoll(zeile) {
+  try {
+    const zeit = Utilities.formatDate(new Date(), 'Europe/Berlin', 'yyyy-MM-dd HH:mm:ss');
+    const f = datei([MAILPROTOKOLL]), alt = f ? f.getBlob().getDataAsString('UTF-8').split('\n').filter(String) : [];
+    alt.push(zeit + ' | ' + String(zeile).replace(/\s+/g, ' ').slice(0, 400));
+    const neu = alt.slice(-1000).join('\n') + '\n';
+    if (f) f.setContent(neu); else ordner([], true).createFile(MAILPROTOKOLL, neu, 'text/plain');
+  } catch (x) { }
+}
+function tagesZaehler(art, max) {
+  const P = PropertiesService.getScriptProperties(), k = 'zaehl:' + art + ':' + heute(), n = Number(P.getProperty(k) || 0);
+  if (n >= max) throw new Error('Tageslimit erreicht (' + max + ' Mails) – aus Sicherheitsgründen morgen wieder möglich.');
+  P.setProperty(k, String(n + 1));
+}
+const MAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
+function adressen(s) { return String(s || '').split(/[,;]/).map(x => x.trim()).filter(Boolean); }
+
 function name(p) { return p[p.length - 1]; }
 function ver(p, neu) {
   const P = PropertiesService.getScriptProperties(), k = 'v:' + p.join('/');
@@ -105,14 +195,22 @@ function schreiben(p, blob, text) {
   d.createFile(blob);
 }
 function mail(r) {
-  const ich = Session.getEffectiveUser().getEmail(), von = r.von || ich;
-  const o = { attachments: [Utilities.newBlob(Utilities.base64Decode(r.pdf), 'application/pdf', r.dateiname)] };
-  if (r.cc) o.cc = r.cc;
-  if (von !== ich) o.from = von;
+  const ich = Session.getEffectiveUser().getEmail(), von = String(r.von || ich).trim();
+  // Ab v13: nur eigene Absender, höchstens 5 gültige Empfänger, genau ein PDF, Text statt fremdem HTML, Tageslimit, Protokoll.
+  if (!new RegExp('@' + DOMAIN.replace('.', '\\.') + '$', 'i').test(von)) throw new Error('Absender muss eine @' + DOMAIN + '-Adresse sein');
+  const an = adressen(r.an), cc = adressen(r.cc);
+  if (!an.length || an.length + cc.length > 5 || !an.concat(cc).every(a => MAIL_RE.test(a))) throw new Error('Ungültige Empfänger');
+  pdfPruefen(r.pdf);
+  const betreff = String(r.betreff || '').replace(/[\r\n]+/g, ' ').slice(0, 200), text = String(r.text || '').slice(0, 20000);
+  tagesZaehler('mail', MAIL_TAGESLIMIT);
+  const o = { attachments: [Utilities.newBlob(Utilities.base64Decode(r.pdf), 'application/pdf', (sauber(r.dateiname || 'Beleg').replace(/\.pdf$/i, '').slice(0, 120) || 'Beleg') + '.pdf')] };
+  if (cc.length) o.cc = cc.join(',');
+  if (von.toLowerCase() !== ich.toLowerCase()) o.from = von;
   let sig = '';
   try { const sa = Gmail.Users.Settings.SendAs.get('me', von); if (sa.displayName) o.name = sa.displayName; if (r.signatur) sig = sa.signature || ''; } catch (x) { }
-  o.htmlBody = r.html + (sig ? '<br><div>' + sig + '</div>' : '');
-  GmailApp.sendEmail(r.an, r.betreff, r.text, o);
+  o.htmlBody = '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222">' + esc(text).replace(/\r?\n/g, '<br>') + '</div>' + (sig ? '<br><div>' + sig + '</div>' : '');
+  GmailApp.sendEmail(an.join(','), betreff, text, o);
+  mailProtokoll('Kunde | an ' + an.concat(cc).join(', ') + ' | ' + betreff);
   return { ok: true, signatur: !!sig };
 }
 
@@ -265,7 +363,7 @@ function betragRaten(t) {
 }
 function zahlLesen(s) { s = s.replace(/[\s']/g, ''); if (/,\d{2}$/.test(s)) s = s.replace(/\./g, '').replace(',', '.'); else s = s.replace(/,/g, ''); return Math.round(parseFloat(s) * 100) / 100; }
 function sauber(s) { return String(s).replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim(); }
-function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
 function lbl(n) { return GmailApp.getUserLabelByName(n) || GmailApp.createLabel(n); }
 // Erledigte Belege: Mail aus dem Posteingang nehmen (archivieren) und unter „KUHTIQ Belege/Erledigt“ ablegen – nichts wird gelöscht.
@@ -363,7 +461,7 @@ function zahlBetrag(e2) { const z = e2.zahlung || {}; const b = Number(e2.betrag
 function offeneZahlungen() { return register().filter(e2 => (e2.status === 'geprueft' || e2.status === 'hochgeladen') && (e2.art === 'rechnung' || !e2.art) && e2.zahlung && e2.zahlung.status === 'offen'); }
 function geld(n, w) { return Number(n || 0).toFixed(2).replace('.', ',') + (w === 'USD' ? ' $' : ' €'); }
 function ddmm(d) { return d ? d.slice(8, 10) + '.' + d.slice(5, 7) + '.' + d.slice(0, 4) : ''; }
-function taeglich() { try { taeglichIntern(); } catch (x) { fehlerMerken('Tagesroutine 7 Uhr', x); throw x; } }
+function taeglich() { try { taeglichIntern(); } catch (x) { fehlerMerken('Tagesroutine 7 Uhr', x); } try { freitagsRoutine(); } catch (x) { fehlerMerken('Freitagsroutine', x); } }
 function taeglichIntern() {
   const P = PropertiesService.getScriptProperties(), h = heute(), zt = naechsterZahltag(h), folgender = naechsterZahltag(tagPlus(zt, 1));
   const offen = offeneZahlungen();
@@ -479,8 +577,8 @@ function hochgeladen(ids, datum, zurueck) {
   for (const id of ids) {
     const e2 = l.find(x => x.id === id); if (!e2) continue;
     const f = DriveApp.getFileById(e2.datei);
-    if (zurueck) { if (e2.status !== 'hochgeladen') continue; f.moveTo(ordner([...EIN, ST.geprueft, e2.typ], true)); e2.status = 'geprueft'; e2.hochgeladenAm = ''; }
-    else { if (e2.status !== 'geprueft' || BELEGARTEN.indexOf(e2.art || 'rechnung') < 0 || !e2.typ) continue; f.moveTo(hochOrdner(e2)); e2.status = 'hochgeladen'; e2.hochgeladenAm = datum || heute(); }
+    if (zurueck) { if (e2.status !== 'hochgeladen') continue; f.moveTo(ordner([...EIN, ST.geprueft, e2.typ], true)); e2.status = 'geprueft'; e2.hochgeladenAm = ''; if (e2.datev && e2.datev.status === 'uebernommen') { e2.datev.status = 'versendet'; e2.datev.uebernommenAm = ''; } }
+    else { if (e2.status !== 'geprueft' || BELEGARTEN.indexOf(e2.art || 'rechnung') < 0 || !e2.typ) continue; f.moveTo(hochOrdner(e2)); e2.status = 'hochgeladen'; e2.hochgeladenAm = datum || heute(); if (e2.datev && e2.datev.status === 'versendet') { e2.datev.status = 'uebernommen'; e2.datev.uebernommenAm = e2.hochgeladenAm; } }
     e2.geaendert = new Date().toISOString(); n++;
   }
   if (n) registerSpeichern(l);
@@ -497,4 +595,119 @@ function fehlendAendern(r) {
   if (r.loeschen) { const i = l.findIndex(x => x.id === r.loeschen); if (i >= 0) { l.splice(i, 1); geaendert = true; } }
   if (geaendert) fehlendSpeichern(l);
   return l;
+}
+
+// ---------- DATEV Upload Mail (ab v13) ----------
+// Je Belegtyp eine Empfangsadresse aus DATEV Unternehmen online (Belegübersicht › Einstellungen › Upload Mail).
+// Gespeichert nur hier in den Skript-Eigenschaften, nie in der App-Datei oder im Repo. Absender: vertrieb@ (muss in DATEV bestätigt sein).
+function datevAdressen() { try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('datev:adressen') || '{}') || {}; } catch (x) { return {}; } }
+function datevAbsenderOk() { try { return GmailApp.getAliases().map(a => a.toLowerCase()).indexOf(DATEV_ABSENDER) >= 0 || Session.getEffectiveUser().getEmail().toLowerCase() === DATEV_ABSENDER; } catch (x) { return false; } }
+function datevEinstellungen(r) {
+  const P = PropertiesService.getScriptProperties();
+  if (r.adressen && typeof r.adressen === 'object') {
+    const neu = {};
+    Object.keys(r.adressen).slice(0, 20).forEach(typ => {
+      const a = String(r.adressen[typ] || '').trim().toLowerCase(), t = String(typ).trim().slice(0, 60);
+      if (!a || !t) return;
+      if (!MAIL_RE.test(a) || !DATEV_DOMAIN.test(a.split('@')[1])) throw new Error('„' + a + '“ ist keine DATEV-Adresse (erlaubt sind nur Adressen bei datev.de).');
+      neu[t] = a;
+    });
+    P.setProperty('datev:adressen', JSON.stringify(neu));
+  }
+  if (r.freitag !== undefined) P.setProperty('datev:freitag', r.freitag ? '1' : '0');
+  return { adressen: datevAdressen(), freitag: P.getProperty('datev:freitag') === '1', absender: DATEV_ABSENDER, absenderOk: datevAbsenderOk() };
+}
+// Liegt die Datei wirklich in „Eingangsbelege/2 Bereit für DATEV/<Belegtyp>“? (Nur eigene Ablage wird versendet.)
+function imBereitOrdner(f, typ) {
+  const ziel = ordner([...EIN, ST.geprueft, typ], false); if (!ziel) return false;
+  const it = f.getParents(); while (it.hasNext()) if (it.next().getId() === ziel.getId()) return true;
+  return false;
+}
+// Je Beleg eine Mail mit genau der Original-Datei. Status „versendet“ ≠ „von DATEV übernommen“ (setzt Kai per „Als hochgeladen markieren“).
+function datevSenden(ids, erneut) {
+  const adr = datevAdressen(), l = register(), erg = [];
+  if (!Object.keys(adr).length) throw new Error('Noch keine DATEV-Adresse eingetragen (Einstellungen › DATEV Upload Mail).');
+  if (!datevAbsenderOk()) throw new Error('Der Absender ' + DATEV_ABSENDER + ' ist im Gmail-Konto nicht als „Senden als“-Adresse eingerichtet.');
+  for (const id of ids.slice(0, 200)) {
+    const e2 = l.find(x => x.id === id);
+    const fehler = t => { erg.push({ id: id, ok: false, err: t }); if (e2) { e2.datev = e2.datev || {}; (e2.datev.protokoll = e2.datev.protokoll || []).push({ zeit: new Date().toISOString(), aktion: 'Fehler', text: t }); } };
+    if (!e2) { erg.push({ id: id, ok: false, err: 'Beleg nicht gefunden' }); continue; }
+    if (e2.status !== 'geprueft' || BELEGARTEN.indexOf(e2.art || 'rechnung') < 0 || !e2.typ) { fehler('nicht „Bereit für DATEV“'); continue; }
+    if (e2.datev && (e2.datev.status === 'versendet' || e2.datev.status === 'uebernommen') && !erneut) { erg.push({ id: id, ok: false, err: 'schon versendet' }); continue; }
+    const an = adr[e2.typ]; if (!an) { fehler('keine DATEV-Adresse für „' + e2.typ + '“'); continue; }
+    let f; try { f = DriveApp.getFileById(e2.datei); } catch (x) { fehler('Datei nicht lesbar'); continue; }
+    if (!imBereitOrdner(f, e2.typ)) { fehler('Datei liegt nicht in „2 Bereit für DATEV › ' + e2.typ + '“'); continue; }
+    try {
+      tagesZaehler('datev', DATEV_TAGESLIMIT);
+      GmailApp.sendEmail(an, sauber(f.getName()).slice(0, 150), 'Beleg ' + f.getName() + ' (KUHTIQ GmbH, ' + e2.typ + ').', { attachments: [f.getBlob()], from: DATEV_ABSENDER, name: 'KUHTIQ GmbH' });
+      const jetzt = new Date().toISOString();
+      e2.datev = Object.assign({}, e2.datev || {}, { status: 'versendet', versendetAm: jetzt, an: an });
+      (e2.datev.protokoll = e2.datev.protokoll || []).push({ zeit: jetzt, aktion: 'versendet', an: an });
+      mailProtokoll('DATEV | an ' + an + ' | ' + f.getName());
+      erg.push({ id: id, ok: true });
+    } catch (x) { fehler(String((x && x.message) || x)); if (/Tageslimit/.test(String(x && x.message))) break; }
+  }
+  registerSpeichern(l);
+  return erg;
+}
+
+// ---------- Wochenabschluss / Wochenmail (ab v13, freitags 7 Uhr) ----------
+function wochenmailAn() { return PropertiesService.getScriptProperties().getProperty('wochenmail') !== '0'; }
+// Kennzahlen zu Kundenrechnungen rechnet die App (Daten liegen dort) und meldet sie hierher.
+function kennzahlenMerken(k) {
+  if (!k || typeof k !== 'object') return;
+  const z = x => Math.max(0, Math.round((Number(x) || 0) * 100) / 100);
+  PropertiesService.getScriptProperties().setProperty('kennzahlen', JSON.stringify({ offen: z(k.offen), offenSumme: z(k.offenSumme), ueberfaellig: z(k.ueberfaellig), ueberfaelligSumme: z(k.ueberfaelligSumme), stand: new Date().toISOString() }));
+}
+function wochenZahlen() {
+  const l = register(), h = heute(), vor7 = tagPlus(h, -7), zt = naechsterZahltag(h), folgender = naechsterZahltag(tagPlus(zt, 1));
+  const offen = offeneZahlungen(), summe = a => Math.round(a.reduce((s, e2) => s + (e2.waehrung === 'USD' ? 0 : zahlBetrag(e2)), 0) * 100) / 100;
+  const bisZahltag = offen.filter(e2 => frist(e2) < folgender), ueber = offen.filter(e2 => frist(e2) < h);
+  const bereit = l.filter(e2 => e2.status === 'geprueft' && BELEGARTEN.indexOf(e2.art || 'rechnung') >= 0);
+  let kunden = null; try { kunden = JSON.parse(PropertiesService.getScriptProperties().getProperty('kennzahlen') || 'null'); } catch (x) { }
+  return {
+    stand: h, zahltag: zt,
+    neu: l.filter(e2 => String(e2.erfasst || e2.datum).slice(0, 10) >= vor7).length,
+    zuPruefen: l.filter(e2 => e2.status === 'neu').length,
+    zahlen: { anzahl: bisZahltag.length, summe: summe(bisZahltag) },
+    ueberfaellig: { anzahl: ueber.length, summe: summe(ueber) },
+    datevBereit: bereit.filter(e2 => !(e2.datev && e2.datev.status === 'versendet')).length,
+    datevVersendet: bereit.filter(e2 => e2.datev && e2.datev.status === 'versendet').length,
+    fehlend: fehlendListe().filter(p => p.status !== 'erledigt').length,
+    kunden: kunden
+  };
+}
+function wochenmail(test) {
+  const z = wochenZahlen(), ich = Session.getEffectiveUser().getEmail(), g = n => geld(n, 'EUR');
+  const kw = Utilities.formatDate(new Date(), 'Europe/Berlin', 'w');
+  const k = z.kunden, zeilen = [
+    'Wochenabschluss KUHTIQ (Stand ' + ddmm(z.stand) + ')', '',
+    'Eingang',
+    '• neu eingegangen (7 Tage): ' + z.neu,
+    '• noch „Zu prüfen“: ' + z.zuPruefen, '',
+    'Zahlungen',
+    '• zu zahlen bis Zahltag ' + ddmm(z.zahltag) + ': ' + z.zahlen.anzahl + ' Rechnung(en), ' + g(z.zahlen.summe),
+    '• überfällig: ' + z.ueberfaellig.anzahl + (z.ueberfaellig.anzahl ? ', ' + g(z.ueberfaellig.summe) : ''), '',
+    'DATEV',
+    '• „Bereit für DATEV“, noch nicht versendet: ' + z.datevBereit,
+    '• versendet, noch nicht als übernommen markiert: ' + z.datevVersendet,
+    '• fehlende Belege offen: ' + z.fehlend, '',
+    'Kundenrechnungen',
+    k ? '• offen: ' + k.offen + ' (' + g(k.offenSumme) + '), davon überfällig: ' + k.ueberfaellig + (k.ueberfaellig ? ' (' + g(k.ueberfaelligSumme) + ')' : '') + ' – Stand App ' + ddmm(String(k.stand).slice(0, 10)) : '• noch keine Zahlen (App einmal öffnen)', '',
+    'Zur App: https://kuhtiq.github.io/belege/#/uebersicht'
+  ];
+  // Betreff ohne Beträge (Vorschau auf Sperrbildschirmen).
+  GmailApp.sendEmail(ich, (test ? 'Test: ' : '') + 'Wochenabschluss KW ' + kw + ' – KUHTIQ Belege', zeilen.join('\n'), { name: 'KUHTIQ Belege' });
+  mailProtokoll('Wochenmail | an ' + ich + (test ? ' (Test)' : ''));
+}
+// Freitags in der 7-Uhr-Routine: optional alles Bereite an DATEV senden, danach Wochenmail.
+function freitagsRoutine() {
+  const P = PropertiesService.getScriptProperties(), h = heute();
+  if (Utilities.formatDate(new Date(), 'Europe/Berlin', 'u') !== '5' || P.getProperty('freitag:' + h) === '1') return;
+  P.setProperty('freitag:' + h, '1');
+  if (P.getProperty('datev:freitag') === '1' && Object.keys(datevAdressen()).length) {
+    const adr = datevAdressen(), ids = register().filter(e2 => e2.status === 'geprueft' && BELEGARTEN.indexOf(e2.art || 'rechnung') >= 0 && e2.typ && adr[e2.typ] && !(e2.datev && e2.datev.status)).map(e2 => e2.id);
+    if (ids.length) { try { datevSenden(ids, false); } catch (x) { fehlerMerken('Freitag DATEV', x); } }
+  }
+  if (wochenmailAn()) { try { wochenmail(false); } catch (x) { fehlerMerken('Wochenmail', x); } }
 }

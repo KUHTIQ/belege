@@ -2,6 +2,8 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://gmail.googleapis.com https://www.googleapis.com https://accounts.google.com/gsi/; frame-src 'self' blob: https://accounts.google.com/gsi/; object-src 'none'; base-uri 'none'; form-action 'self'; worker-src 'self'; manifest-src 'self'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>KUHTIQ Belege</title>
 <meta name="theme-color" content="#004225">
@@ -10,8 +12,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="styles.css">
-<script>/* Darstellung: Standard dunkel; Wahl unter Einstellungen (gespeichert in diesem Browser), ?theme=hell|dunkel setzt sie ebenfalls */
-(function () { var t = 'dunkel'; try { var q = new URLSearchParams(location.search).get('theme'); if (q === 'hell' || q === 'dunkel') localStorage.setItem('kuhtiq-theme', q); if (localStorage.getItem('kuhtiq-theme') === 'hell') t = 'hell'; } catch (e) {} document.documentElement.dataset.theme = t; if (t === 'dunkel') document.querySelector('meta[name=theme-color]').content = '#07110E'; })();</script>
+<script src="js/theme.js"></script>
 </head>
 <body>
 <div class="shell">
@@ -47,6 +48,7 @@
 <script src="js/eingang.js"></script>
 <script src="js/kontoabgleich.js"></script>
 <script src="js/zahlen.js"></script>
+<script src="js/datev.js"></script>
 <script src="js/ausgang.js"></script>
 <script src="js/ereignisse.js"></script>
 <script src="js/start.js"></script>

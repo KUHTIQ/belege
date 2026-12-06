@@ -171,7 +171,7 @@ def main(einzeln=True):
     srv, base = server_starten()
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
-        ctx = browser.new_context(service_workers='block')
+        ctx = browser.new_context(service_workers='block', bypass_csp=True)  # Testattrappe nutzt new Function/Inline-Script; CSP prüft tests/sicherheit.py
         page = ctx.new_page()
         fehler = []
         page.on('pageerror', lambda e: fehler.append(str(e)))
