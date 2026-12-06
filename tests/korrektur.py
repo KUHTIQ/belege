@@ -312,6 +312,45 @@ def main(einzeln=True):
         ok(n >= 1 and z['a'] and z['r'] and 'KUHTIQ Belege/Erledigt' in z['l'], f'Altfall beim Einsammeln nachgezogen ({n}, {z})')
         ok(page.evaluate("GsAttrappe.register().find(x => x.id === 'gk8x4-0').gmail") == 'ok', 'Register merkt „gmail: ok“')
         ok(page.evaluate('GsAttrappe.nachholen()') == 0, 'zweiter Lauf: nichts mehr zu tun')
+
+        print('K9. Einsammeln an admin@ (nur Rechnungs-Anhang) und private Absender (IONOS) wegräumen')
+        pdf = lambda n: {'typ': 'application/pdf', 'name': n}
+        A = 'Kai <admin@kuhtiq.de>'
+        page.evaluate('''() => {
+          const M = (id, von, an, betreff, anh) => ({ id, von, an, betreff, text: betreff, anhaenge: anh, datum: '2026-12-03T10:00:00' });
+          const P = n => ({ typ: 'application/pdf', name: n });
+          GsAttrappe.mail('tk9a', [M('k9a', 'Shop <billing@shop.example>', 'admin@kuhtiq.de', 'Ihre Rechnung 4711', [P('RE-4711.pdf')])], ['1. ADMIN']);
+          GsAttrappe.mail('tk9b', [M('k9b', 'Shop <info@shop.example>', 'admin@kuhtiq.de', 'Unser Newsletter', [P('katalog.pdf')])]);
+          GsAttrappe.mail('tk9c', [M('k9c', 'Shop <billing@shop.example>', 'admin@kuhtiq.de', 'Ihre Rechnung 4712', [])]);
+          GsAttrappe.mail('tk9d', [M('k9d', 'Google Payments <payments-noreply@google.com>', 'admin@kuhtiq.de', 'Rechnung Google Workspace', [P('invoice.pdf')])]);
+          GsAttrappe.mail('tk9e', [M('k9e', 'Kai <kai@kuhtiq.de>', 'admin@kuhtiq.de', 'Rechnung weitergeleitet', [P('rechnung.pdf')])]);
+          GsAttrappe.mail('tk9f', [M('k9f', 'Lieferant <x@lief.example>', 'admin@kuhtiq.de', 'Lieferschein', [P('Invoice_99.pdf'), { typ: 'image/png', name: 'logo.png', groesse: 90000 }])]);
+          GsAttrappe.mail('tk9g', [M('k9g', 'Lieferant <x@lief.example>', 'invoice@kuhtiq.de, admin@kuhtiq.de', 'Rechnung 5', [P('r5.pdf')])]);
+          GsAttrappe.mail('tk9h', [M('k9h', 'IONOS <rechnung@ionos.de>', 'invoice@kuhtiq.de', 'Ihre IONOS Rechnung', [P('ionos.pdf')])], ['7. Invoice']);
+          GsAttrappe.mail('tk9i', [M('k9i', 'IONOS <rechnung@ionos.de>', 'admin@kuhtiq.de', 'Ihre IONOS Rechnung alt', [P('ionos2.pdf')])], ['1. ADMIN', 'Wichtig']);
+        }''')
+        n = page.evaluate('GsAttrappe.sammeln()')
+        reg = {x['msg']: x for x in page.evaluate('GsAttrappe.register()') if x['msg'].startswith('k9')}
+        ok('k9a' in reg and reg['k9a']['postfach'] == 'admin@kuhtiq.de' and reg['k9a']['status'] == 'neu', f'admin@ mit Rechnungs-PDF eingesammelt ({sorted(reg)})')
+        ok('k9f' in reg and len([x for x in page.evaluate('GsAttrappe.register()') if x['msg'] == 'k9f']) == 1, 'admin@: Stichwort im Dateinamen reicht, Bild nicht mitgenommen')
+        ok('k9g' in reg and reg['k9g']['postfach'] == 'invoice@kuhtiq.de', 'an invoice@ und admin@: zählt als invoice@')
+        for m, was in [('k9b', 'ohne Rechnungs-Stichwort'), ('k9c', 'ohne Anhang'), ('k9d', 'Google-Absender'), ('k9e', 'eigene Adresse'), ('k9h', 'IONOS an invoice@'), ('k9i', 'IONOS an admin@')]:
+            ok(m not in reg, f'admin@/privat: {was} nicht eingesammelt')
+        ok(n == 3, f'genau 3 neue Belege ({n})')
+        ok(any('to:admin@kuhtiq.de' in q and 'has:attachment' in q for q in page.evaluate('GsAttrappe.ST.suchen')), 'Suche umfasst admin@ nur mit Anhang')
+        p = page.evaluate('GsAttrappe.privat()')
+        g9 = lambda t: page.evaluate('(t) => ({ l: GsAttrappe.labels(t), a: GsAttrappe.archiviert(t), r: GsAttrappe.gelesen(t) })', t)
+        for t in ['tk9h', 'tk9i']:
+            z = g9(t)
+            ok('Privat/IONOS' in z['l'] and '7. Invoice' not in z['l'] and '1. ADMIN' not in z['l'] and z['a'] and z['r'], f'IONOS {t}: Label „Privat/IONOS“, Postfach-Label ab, gelesen, archiviert ({z})')
+        ok('Wichtig' in g9('tk9i')['l'], 'fremde Labels bei IONOS bleiben')
+        z = g9('tk9a')
+        ok('Privat/IONOS' not in z['l'] and not z['a'], 'andere Mails bleiben unberührt')
+        ok(p == 2 and page.evaluate('GsAttrappe.privat()') == 0, f'IONOS: 2 Verläufe, zweiter Lauf nichts mehr ({p})')
+        page.evaluate("() => { GsAttrappe.ST.props['gmail:privat'] = JSON.stringify({ 'shop.example': 'Privat/Shop' }); }")
+        page.evaluate('GsAttrappe.privat()')
+        ok('Privat/Shop' in g9('tk9b')['l'] and g9('tk9b')['a'], 'Privat-Regeln über Skript-Eigenschaft änderbar')
+        page.evaluate("() => { delete GsAttrappe.ST.props['gmail:privat']; GsAttrappe.ST.suche.length = 0; }")
         ok(not fehler, 'keine Skriptfehler ' + '; '.join(fehler[:3]))
         print(f'  {ZAHL[0]} Prüfungen, {len(FEHLER)} Fehler')
         browser.close()

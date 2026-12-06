@@ -7,6 +7,13 @@ const POSTFAECHER = ['invoice', 'office', 'vertrieb', 'einkauf'];
 // Ab v14: Postfach-Labels aus den Gmail-Filtern; beim Ablegen abnehmen (gemerkt in e2.gmailLabels, „Zurück“ heftet sie wieder an).
 // Andere Liste: Skript-Eigenschaft 'gmail:postfachLabels' (JSON-Liste).
 const POSTFACH_LABELS = ['7. Invoice', '3. Office', '3. Vertrieb', '3. Einkauf', '1. ADMIN'];
+// Ab v14: Mails direkt an admin@ nur mit Rechnungs-Anhang (PDF/XML + Stichwort in Betreff oder Dateiname); nie von eigenen Adressen oder Google/Systemen.
+const ADMIN_POSTFACH = 'admin';
+const RECHNUNG_RE = /rechnung|invoice|receipt|quittung|beleg|bill|gutschrift|zahlungsbeleg|your order/i;
+const SYSTEM_RE = /@(?:[a-z0-9-]+\.)*google\.com|mailer-daemon|postmaster@/i;
+// Ab v14: private (ignorierte) Absender in Gmail wegräumen: Stichwort → Label; Postfach-Labels ab, gelesen, archiviert. Nie in die App.
+// Andere Regeln: Skript-Eigenschaft 'gmail:privat' (JSON-Objekt).
+const PRIVAT_STD = { ionos: 'Privat/IONOS' };
 const APP = 'https://kuhtiq.github.io/belege/#/eingang';
 const EIN = ['Eingangsbelege'];
 const ST = { neu: '1 Zu prüfen', geprueft: '2 Bereit für DATEV', hochgeladen: '3 Hochgeladen', aussortiert: '0 Aussortiert', eigen: '5 Selbst ablegen', info: '4 Info & Korrespondenz' };
@@ -232,12 +239,12 @@ function abDatum() {
 let REG_MERK = null; // Register einmal je Aufruf lesen
 function register() { if (REG_MERK) return JSON.parse(JSON.stringify(REG_MERK)); const f = datei([...EIN, 'register.json']); REG_MERK = f ? JSON.parse(f.getBlob().getDataAsString('UTF-8')) : []; return JSON.parse(JSON.stringify(REG_MERK)); }
 function registerSpeichern(l) { const t = JSON.stringify(l); schreiben([...EIN, 'register.json'], Utilities.newBlob(t, 'application/json', 'register.json'), t); REG_MERK = JSON.parse(t); }
-function sammeln() { const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return; try { sammelnIntern(true); try { gmailNachholen(15); } catch (x) { fehlerMerken('Gmail nachholen', x, true); } nachtraegeOrdner(); analyseNachholen(8); md5Nachholen(null, 25); } catch (x) { fehlerMerken('Einsammeln', x); throw x; } finally { lock.releaseLock(); } }
+function sammeln() { const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return; try { sammelnIntern(true); try { gmailNachholen(15); } catch (x) { fehlerMerken('Gmail nachholen', x, true); } try { privatAufraeumen(30); } catch (x) { fehlerMerken('Privat aufräumen', x, true); } nachtraegeOrdner(); analyseNachholen(8); md5Nachholen(null, 25); } catch (x) { fehlerMerken('Einsammeln', x); throw x; } finally { lock.releaseLock(); } }
 function sammelnIntern(melden) {
   const liste = register(), bekannt = new Set(liste.map(x => x.msg));
   const kw = '{subject:rechnung subject:invoice subject:receipt subject:quittung subject:beleg subject:bill subject:gutschrift subject:zahlungsbeleg subject:"your order" filename:rechnung filename:invoice filename:receipt filename:quittung}';
   const an = POSTFAECHER.map(p => 'to:' + p + '@' + DOMAIN);
-  const q = 'after:' + abDatum().replace(/-/g, '/') + ' -in:trash -in:spam -in:chats (' + an[0] + ' OR ((' + an.slice(1).join(' OR ') + ') ' + kw + ' -from:' + DOMAIN + '))';
+  const q = 'after:' + abDatum().replace(/-/g, '/') + ' -in:trash -in:spam -in:chats (' + an[0] + ' OR ((' + an.slice(1).join(' OR ') + ') ' + kw + ' -from:' + DOMAIN + ') OR (to:' + ADMIN_POSTFACH + '@' + DOMAIN + ' has:attachment ' + kw + ' -from:' + DOMAIN + ' -from:google.com))';
   const threads = GmailApp.search(q, 0, 100), neu = [], tz = 'Europe/Berlin';
   const label = lbl('KUHTIQ Belege/Zu prüfen'), ign = ignorierListe();
   for (const th of threads) {
@@ -245,10 +252,10 @@ function sammelnIntern(melden) {
     for (const m of th.getMessages()) {
       if (bekannt.has(m.getId()) || m.getDate() < new Date(abDatum())) continue;
       if (ignoriert(m.getFrom() + ' ' + m.getSubject(), ign)) { bekannt.add(m.getId()); continue; }
-      const anAdr = (m.getTo() + ',' + m.getCc()).toLowerCase(), pf = POSTFAECHER.find(p => anAdr.includes(p + '@' + DOMAIN));
-      if (!pf || (pf !== POSTFAECHER[0] && m.getFrom().toLowerCase().includes('@' + DOMAIN))) continue;
+      const pf = postfachVon(m);
+      if (!pf) continue;
       const von = m.getFrom(), lief = (eigen(von) && lieferantWeitergeleitet(m.getPlainBody())) || lieferant(von), dat = Utilities.formatDate(m.getDate(), tz, 'yyyy-MM-dd');
-      let atts = m.getAttachments({ includeInlineImages: false }).filter(a => /pdf|xml/i.test(a.getContentType()) || /\.(pdf|xml)$/i.test(a.getName()) || (/image\/(jpe?g|png)/i.test(a.getContentType()) && a.getSize() > 30000));
+      let atts = m.getAttachments({ includeInlineImages: false }).filter(a => /pdf|xml/i.test(a.getContentType()) || /\.(pdf|xml)$/i.test(a.getName()) || (pf !== ADMIN_POSTFACH && /image\/(jpe?g|png)/i.test(a.getContentType()) && a.getSize() > 30000));
       let blobs = atts.map(a => a.copyBlob().setName(a.getName()));
       if (!blobs.length) blobs = [Utilities.newBlob('<html><head><meta charset="utf-8"></head><body><p style="font:12px Arial;color:#555">Von: ' + esc(von) + '<br>An: ' + esc(m.getTo()) + '<br>Datum: ' + m.getDate() + '<br>Betreff: ' + esc(m.getSubject()) + '</p><hr>' + m.getBody() + '</body></html>', 'text/html', 'mail.html').getAs('application/pdf').setName('E-Mail ' + m.getSubject() + '.pdf')];
       const text = m.getSubject() + '\n' + m.getPlainBody(), bet = betragRaten(text), rnr = rnrRaten(text);
@@ -277,6 +284,36 @@ function sammelnIntern(melden) {
     }
   }
   return neu.length;
+}
+// Ab v14: Postfach der Mail bestimmen (invoice zuerst). admin@ nur, wenn kein anderes Postfach passt und ein Rechnungs-Anhang da ist.
+function postfachVon(m) {
+  const anAdr = (m.getTo() + ',' + m.getCc()).toLowerCase(), von = String(m.getFrom() || '').toLowerCase();
+  const pf = POSTFAECHER.find(p => anAdr.includes(p + '@' + DOMAIN));
+  if (pf) return (pf !== POSTFAECHER[0] && von.includes('@' + DOMAIN)) ? null : pf;
+  if (!anAdr.includes(ADMIN_POSTFACH + '@' + DOMAIN) || von.includes('@' + DOMAIN) || SYSTEM_RE.test(von)) return null;
+  const pdfXml = m.getAttachments({ includeInlineImages: false }).filter(a => /pdf|xml/i.test(a.getContentType()) || /\.(pdf|xml)$/i.test(a.getName()));
+  if (!pdfXml.length) return null;
+  return (RECHNUNG_RE.test(m.getSubject()) || pdfXml.some(a => RECHNUNG_RE.test(a.getName()))) ? ADMIN_POSTFACH : null;
+}
+function privatRegeln() { try { const p = PropertiesService.getScriptProperties().getProperty('gmail:privat'); if (p) return JSON.parse(p); } catch (x) { } return PRIVAT_STD; }
+// Ab v14: Mails privater Absender (z. B. IONOS) – auch alte – mit eigenem Label versehen, Postfach-Labels ab, gelesen, archiviert (höchstens n Verläufe je Lauf).
+function privatAufraeumen(n) {
+  const regeln = privatRegeln(), weg = postfachLabels(); let z = 0;
+  for (const wort of Object.keys(regeln)) {
+    const ziel = String(regeln[wort] || ''), w = String(wort).toLowerCase().replace(/[^a-z0-9.\-]/g, '');
+    if (!ziel || !w) continue;
+    const zielSuche = ziel.toLowerCase().replace(/[\s\/]+/g, '-');
+    for (const th of GmailApp.search('{from:' + w + ' subject:' + w + '} -in:trash -in:spam -label:' + zielSuche, 0, n)) {
+      if (z >= n) return z;
+      if (!th.getMessages().some(m => ignoriert(m.getFrom() + ' ' + m.getSubject(), [w]))) continue;
+      const namen = th.getLabels().map(l => l.getName());
+      if (namen.indexOf(ziel) >= 0 && !th.isInInbox()) continue;
+      th.addLabel(lbl(ziel));
+      namen.filter(x => weg.indexOf(x) >= 0).forEach(x => th.removeLabel(GmailApp.getUserLabelByName(x)));
+      th.markRead(); th.moveToArchive(); z++;
+    }
+  }
+  return z;
 }
 function setzen(r) {
   const liste = register(), e2 = liste.find(x => x.id === r.id);

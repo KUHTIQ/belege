@@ -3,7 +3,7 @@
    GsAttrappe.starten(code) ersetzt fetch() für script.google.com. Jeder Aufruf lädt den Code neu
    (wie bei Apps Script: Merker wie REG_MERK gelten nur je Aufruf). */
 (function () {
-  const ST = { dateien: {}, ordner: new Set(['']), props: {}, threads: {}, msgThread: {}, labels: new Set(), pdfText: {}, nr: 0, aufrufe: [], mails: [], aliases: ['vertrieb@kuhtiq.de'], cache: {} };
+  const ST = { dateien: {}, ordner: new Set(['']), props: {}, threads: {}, msgThread: {}, labels: new Set(), pdfText: {}, nr: 0, aufrufe: [], mails: [], aliases: ['vertrieb@kuhtiq.de'], cache: {}, suche: [], suchen: [], threadMsgs: {} };
   const neueId = () => 'f' + (++ST.nr);
   const kind = (pfad, n) => (pfad ? pfad + '/' : '') + n;
   const it = l => { let i = 0; return { hasNext: () => i < l.length, next: () => l[i++] }; };
@@ -31,14 +31,20 @@
   }
   function thread(id) {
     const t = ST.threads[id] || (ST.threads[id] = { labels: new Set(), archiviert: false, gelesen: false, gelesenMsg: new Set() });
-    return { getId: () => id, addLabel: l => t.labels.add(l.name), removeLabel: l => t.labels.delete(l.name), moveToArchive: () => { t.archiviert = true; }, moveToInbox: () => { t.archiviert = false; }, markRead: () => { t.gelesen = true; }, getLabels: () => [...t.labels].map(lbl) };
+    return { getId: () => id, addLabel: l => t.labels.add(l.name), removeLabel: l => t.labels.delete(l.name), moveToArchive: () => { t.archiviert = true; }, moveToInbox: () => { t.archiviert = false; }, markRead: () => { t.gelesen = true; }, getLabels: () => [...t.labels].map(lbl), isInInbox: () => !t.archiviert, getMessages: () => (ST.threadMsgs[id] || []).map(nachricht) };
+  }
+  // Test-Mail: { id, datum, von, an, cc, betreff, text, anhaenge: [{ typ, name, groesse, inhalt }] }
+  function nachricht(n) {
+    return { getId: () => n.id, getDate: () => new Date(n.datum || '2026-12-01T10:00:00'), getFrom: () => n.von || '', getTo: () => n.an || '', getCc: () => n.cc || '', getSubject: () => n.betreff || '', getPlainBody: () => n.text || '', getBody: () => n.text || '',
+      getThread: () => thread(ST.msgThread[n.id]), markRead: () => { ST.threads[ST.msgThread[n.id]].gelesenMsg.add(n.id); },
+      getAttachments: () => (n.anhaenge || []).map(a => ({ getContentType: () => a.typ, getName: () => a.name, getSize: () => a.groesse || 50000, copyBlob: () => blob(a.inhalt || '%PDF-1.4 ' + n.id + a.name, a.typ, a.name) })) };
   }
   const lbl = n => ({ name: n, getName: () => n });
   const zwei = n => String(n).padStart(2, '0');
   const google = {
     DriveApp: { getRootFolder: () => ordner(''), getFileById: datei },
     Drive: { Files: { create: () => { throw new Error('keine Texterkennung im Test'); } } },
-    GmailApp: { getMessageById: m => ({ getThread: () => thread(ST.msgThread[m] || 't-' + m), markRead: () => { thread(ST.msgThread[m] || 't-' + m); ST.threads[ST.msgThread[m] || 't-' + m].gelesenMsg.add(m); }, getSubject: () => '', getPlainBody: () => '' }), getUserLabelByName: n => ST.labels.has(n) ? lbl(n) : null, createLabel: n => { ST.labels.add(n); return lbl(n); }, search: () => [], getAliases: () => ST.aliases.slice(), sendEmail: (an, betreff, text, o) => { ST.mails.push({ an, betreff, text, o: o || {} }); } },
+    GmailApp: { getMessageById: m => ({ getThread: () => thread(ST.msgThread[m] || 't-' + m), markRead: () => { thread(ST.msgThread[m] || 't-' + m); ST.threads[ST.msgThread[m] || 't-' + m].gelesenMsg.add(m); }, getSubject: () => '', getPlainBody: () => '' }), getUserLabelByName: n => ST.labels.has(n) ? lbl(n) : null, createLabel: n => { ST.labels.add(n); return lbl(n); }, search: (q, s, n) => { ST.suchen.push(q); return ST.suche.slice(0, n || 500).map(thread); }, getAliases: () => ST.aliases.slice(), sendEmail: (an, betreff, text, o) => { ST.mails.push({ an, betreff, text, o: o || {} }); } },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in ST.props ? ST.props[k] : null), setProperty: (k, v) => { ST.props[k] = String(v); }, getProperties: () => ({ ...ST.props }) }) },
     LockService: { getScriptLock: () => ({ waitLock: () => { }, tryLock: () => true, releaseLock: () => { } }) },
     CacheService: { getScriptCache: () => ({ get: k => (k in ST.cache ? ST.cache[k] : null), put: (k, v) => { ST.cache[k] = String(v); } }) },
@@ -55,7 +61,7 @@
   const namen = Object.keys(google);
   let CODE = '';
   // Testanteile: OCR-Text kommt aus ST.pdfText (statt Google-Texterkennung)
-  const ZUSATZ = '\nfunction pdfText(id) { return (__ST.pdfText[id] || ""); }\nreturn { doPost: doPost, gmailNachholen: gmailNachholen };';
+  const ZUSATZ = '\nfunction pdfText(id) { return (__ST.pdfText[id] || ""); }\nreturn { doPost: doPost, gmailNachholen: gmailNachholen, sammelnIntern: sammelnIntern, privatAufraeumen: privatAufraeumen };';
   const laden = () => new Function(...namen, '__ST', CODE + ZUSATZ)(...namen.map(n => google[n]), ST);
   function aufruf(body) {
     const s = laden();
@@ -93,6 +99,10 @@
     archiviert(threadId) { return !!(ST.threads[threadId] || {}).archiviert; },
     gelesen(threadId) { return !!(ST.threads[threadId] || {}).gelesen; },
     gelesenMsg(threadId, m) { const t = ST.threads[threadId]; return !!(t && (t.gelesen || t.gelesenMsg.has(m))); },
-    nachholen() { return laden().gmailNachholen(15); }
+    nachholen() { return laden().gmailNachholen(15); },
+    // Mail-Verlauf für GmailApp.search() bereitstellen (die Suche liefert im Test alle; der Server muss selbst filtern)
+    mail(threadId, msgs, labels) { ST.suche.push(threadId); ST.threadMsgs[threadId] = msgs; thread(threadId); msgs.forEach(m => { ST.msgThread[m.id] = threadId; }); (labels || []).forEach(l => { ST.labels.add(l); ST.threads[threadId].labels.add(l); }); },
+    sammeln() { return laden().sammelnIntern(false); },
+    privat() { return laden().privatAufraeumen(30); }
   };
 })();
