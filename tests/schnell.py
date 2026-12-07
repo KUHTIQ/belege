@@ -141,6 +141,47 @@ def main():
         ok(next(x for x in roh(page, {**k, 'cmd': 'eingang'})['liste'] if x['id'] == eid)['betrag'] == 88.4, 'neuer Betrag auf dem Server')
         ok(page.evaluate('(id) => EIN.liste.find(x => x.id === id).betrag', eid) == 88.4 and '88,40' in page.evaluate('() => $("#app").textContent'), 'Liste zeigt den neuen Betrag')
 
+        print('F12. Server lange belegt (z. B. während DATEV-Versand): Betrag geht nicht verloren (1.29.3)')
+        page.evaluate('''(id) => { closeModal(); location.hash = '#/eingang'; EIN.filter = 'geprueft'; route(); einOeffnen(id); }''', eid)
+        page.wait_for_selector('#einf [name=betrag]')
+        page.evaluate('''() => { EIN_GEDULD_MS = 30; const f0 = window.fetch; window.__f0 = f0; let n = 0;
+          window.fetch = async (u, o) => { if (JSON.parse(o.body).cmd === 'eingangSetzen' && n++ < 5) return new Response(JSON.stringify({ ok: false, beschaeftigt: true, err: 'Server ist gerade beschäftigt – bitte gleich nochmal.' })); return f0(u, o); }; }''')
+        page.fill('#einf [name=betrag]', '296,13')
+        page.click('#modal [data-m="geprueft"]')
+        page.evaluate('() => EIN_WARTE')
+        page.evaluate('() => { window.fetch = window.__f0; }')
+        ok(next(x for x in roh(page, {**k, 'cmd': 'eingang'})['liste'] if x['id'] == eid)['betrag'] == 296.13, 'nach mehrfachem „beschäftigt“ steht der neue Betrag auf dem Server')
+        ok(page.evaluate('(id) => EIN.liste.find(x => x.id === id).betrag', eid) == 296.13, 'App zeigt den neuen Betrag')
+
+        print('F13. Mehrere Belege hineinziehen: nächste Datei lädt schon hoch, während die erste beschrieben wird (1.29.3)')
+        page.evaluate('''([pdf]) => { closeModal(); location.hash = '#/hinzu'; route(); window.__n = 0; const s0 = srv; window.__s0 = s0;
+          srv = async (cmd, d, ...r) => { if (cmd === 'nachtrag') window.__n++; return s0(cmd, d, ...r); };
+          window.__hoch = hzHochladen([new File([pdf + '%a'], 'A.pdf', { type: 'application/pdf' }), new File([pdf + '%b'], 'B.pdf', { type: 'application/pdf' })]); }''', [PDF])
+        page.wait_for_selector('#hzf')
+        page.wait_for_function('window.__n === 2', timeout=10000)
+        ok(page.evaluate('() => window.__n') == 2, 'zweite Datei wird hochgeladen, während der erste Dialog offen ist')
+        page.click('#modal [data-m="aussortiert"]')
+        page.wait_for_selector('#hzf')
+        page.click('#modal [data-m="aussortiert"]')
+        page.evaluate('() => window.__hoch')
+        page.evaluate('() => { srv = window.__s0; }')
+        ok(page.evaluate('() => !HZ.laeuft && $("#modal").hidden'), 'beide abgearbeitet, Fenster zu')
+
+        print('F14. Kontoabgleich merkt sich den Zeitraum jeder Datei (1.29.3)')
+        kopf = 'Auftragskonto;Buchungstag;Buchungstext;Verwendungszweck;Beguenstigter/Zahlungspflichtiger;Betrag\n'
+        csv1 = kopf + 'DE00;03.11.26;Lastschrift;X;Händler A;-10,00\nDE00;28.11.26;Lastschrift;Y;Händler B;-20,00\n'
+        page.evaluate('''async (t) => { location.hash = '#/konto'; await kaDatei(new File([t], 'umsatz.csv')); route(); }''', csv1)
+        txt = page.evaluate('() => $("#app").textContent')
+        ok('03.11.2026 bis 28.11.2026' in txt and 'ab 29.11.2026' in txt, 'Zeitraum und „nächstes Mal ab“ werden angezeigt')
+        ok(page.evaluate('() => S().kaZeitraeume.length === 1 && S().kaZeitraeume[0].bis === "2026-11-28" && !("betrag" in S().kaZeitraeume[0])'), 'Zeitraum gespeichert (ohne Beträge)')
+        csv2 = kopf + 'DE00;05.12.26;Lastschrift;Z;Händler C;-30,00\n'
+        page.evaluate('''async (t) => { await kaDatei(new File([t], 'umsatz2.csv')); route(); }''', csv2)
+        txt = page.evaluate('() => $("#app").textContent')
+        ok('29.11.2026 bis 04.12.2026' in txt, 'Lücke zum letzten Stand wird gemeldet')
+        ok('Bisher eingelesen' in txt and 'abgeglichen bis 05.12.2026' in txt, 'Übersicht „Bisher eingelesen“ mit Stand je Konto')
+        page.evaluate('''async (t) => { await kaDatei(new File([t], 'umsatz2.csv')); }''', csv2)
+        ok(page.evaluate('() => S().kaZeitraeume.length') == 2, 'gleiche Datei nochmal: kein doppelter Eintrag')
+
         print('F5. Server v20: Lesen ohne Sperre, Schreiben mit')
         ok(roh(page, {**k, 'cmd': 'ping'})['version'] >= 20, 'Server meldet v20')
         ok(roh(page, {'key': 'falsch' * 4, 'cmd': 'fehlend'}).get('ok') is False, 'Lesen ohne Schlüssel weiter abgelehnt')

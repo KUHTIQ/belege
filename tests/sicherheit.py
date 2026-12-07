@@ -155,6 +155,9 @@ def main(einzeln=True):
         roh(page, {**k, 'cmd': 'put', 'pfad': ['kuhtiq-daten.json'], 'text': '{"belege":[2]}', 'ver': v})
         sich = page.evaluate('''() => Object.values(GsAttrappe.ST.dateien).filter(d => d.ordner === 'KUHTIQ Belege/Sicherungen Server').length''')
         ok(sich == 1, f'Tagessicherung vor dem Überschreiben (1 Kopie je Tag, gefunden {sich})')
+        # Server-Daten wieder auf den App-Stand setzen (die Test-Daten oben sind keine gültigen Belege und würden beim nächsten Abgleich übernommen)
+        v = roh(page, {**k, 'cmd': 'get', 'pfad': ['kuhtiq-daten.json']})['ver']
+        roh(page, {**k, 'cmd': 'put', 'pfad': ['kuhtiq-daten.json'], 'text': page.evaluate('() => JSON.stringify(DB.data)'), 'ver': v})
         pdf_b64 = page.evaluate("btoa('%PDF-1.4 test')")
         for pfad, b64, was in [(['Eingangsbelege', '2026', 'x.pdf'], pdf_b64, 'in Eingangsbelege'), (['Rechnungen', '2026', 'x.json'], pdf_b64, 'Endung .json'),
                                (['Rechnungen', '2026', 'x.pdf'], page.evaluate("btoa('<html>')"), 'kein PDF-Inhalt'), (['Rechnungen', '..', 'x.pdf'], pdf_b64, '..')]:

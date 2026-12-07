@@ -153,6 +153,17 @@ async function einEigenMoeglich() {
   toast('„Selbst ablegen“ braucht das Server-Update (v11). Bis dahin bitte „Aussortieren“ nehmen.', true); return false;
 }
 // Ab 1.29.1 auch für den Reiter „Belege“: opt.od = Datei für die OneDrive-Ablage (alle Ordner), opt.leise = keine Erfolgsmeldung.
+// Ab 1.29.3: Ist der Server gerade belegt (z. B. während „An DATEV senden“) oder das Internet kurz weg, bleibt die Änderung in der App
+// und wird bis zu ~4 Minuten lang immer wieder geschickt – vorher ging sie nach zwei Versuchen verloren (Betrag sprang zurück).
+let EIN_GEDULD_MS = 8000; // Wartezeit zwischen den Versuchen (Tests setzen sie herunter)
+const einVoruebergehend = err => /beschäftigt|nicht erreichbar|Internetverbindung|antwortet nicht/i.test(String(err && err.message));
+async function srvGeduldig(cmd, data) {
+  for (let i = 0; ; i++) {
+    try { return await srv(cmd, data); }
+    catch (err) { if (i >= 8 || !einVoruebergehend(err)) throw err; if (i === 1) toast('Server ist gerade beschäftigt – deine Änderung bleibt gespeichert und wird gleich nachgeschickt.'); await new Promise(r => setTimeout(r, Math.min(30000, EIN_GEDULD_MS * (i + 1)))); }
+  }
+}
+function einFehlerMelden(text) { toast(text, true); setTimeout(() => { try { alert(text); } catch { } }, 50); }
 function einSpeichernHintergrund(e, daten, blob, beleg, opt = {}) {
   // Ab 1.29.2: immer den aktuellen Eintrag der Liste ändern – war das Fenster offen, während die Liste neu geladen wurde, zeigt e auf einen alten Stand
   // (dann blieb die Änderung, z. B. ein korrigierter Betrag, in der Liste unsichtbar bzw. der Beleg tauchte wieder unter „Zu prüfen“ auf).
@@ -172,7 +183,7 @@ function einSpeichernHintergrund(e, daten, blob, beleg, opt = {}) {
   });
   EIN_WARTE = EIN_WARTE.then(async () => {
     try {
-      const j = await srv('eingangSetzen', { ...daten, knapp: true });
+      const j = await srvGeduldig('eingangSetzen', { ...daten, knapp: true });
       const i = (EIN.liste || []).findIndex(x => x.id === e.id);
       if (i >= 0) EIN.liste[i] = j.eintrag; if (j.fehlend) HZ.fehlend = j.fehlend;
       EIN_GEN++; if (--EIN_OFFEN === 0) einNachSpeichern(j);
@@ -182,7 +193,7 @@ function einSpeichernHintergrund(e, daten, blob, beleg, opt = {}) {
       if (!opt.leise) toast(daten.status === 'geprueft' || daten.status === 'hochgeladen' ? `Gespeichert: „${j.eintrag.dateiname}“.` : daten.status === 'aussortiert' ? 'Beleg aussortiert.' : daten.status === 'eigen' ? 'Liegt unter „Selbst ablegen“ – geht nicht zu DATEV.' : 'Zurück in „Zu prüfen“.');
     } catch (err) {
       EIN_OFFEN--; const i = (EIN.liste || []).findIndex(x => x.id === e.id); if (i >= 0) EIN.liste[i] = vorher; if (pv) HZ.fehlend = pv;
-      toast(`Speichern fehlgeschlagen (${vorher.lieferant}): ${err.message} – bitte nochmal.`, true);
+      einFehlerMelden(`NICHT gespeichert (${vorher.lieferant}${daten.betrag !== undefined && daten.betrag !== null ? ', Betrag ' + fmt(daten.betrag) : ''}): ${err.message} – bitte den Beleg nochmal öffnen und speichern.`);
     }
     einBadge(); einNeuZeichnen();
   });
@@ -203,13 +214,13 @@ function einZahlungHintergrund(e, daten, meldung) {
   e.zahlung = { ...(e.zahlung || {}), ...daten.zahlung }; e._speichert = true; EIN_OFFEN++; EIN_GEN++;
   EIN_WARTE = EIN_WARTE.then(async () => {
     try {
-      const j = await srv('zahlungSetzen', { ...daten, knapp: true });
+      const j = await srvGeduldig('zahlungSetzen', { ...daten, knapp: true });
       const i = (EIN.liste || []).findIndex(x => x.id === e.id); if (i >= 0) EIN.liste[i] = j.eintrag;
       EIN_GEN++; if (--EIN_OFFEN === 0) einNachSpeichern(j);
       if (meldung) toast(meldung);
     } catch (err) {
       EIN_OFFEN--; const i = (EIN.liste || []).findIndex(x => x.id === e.id); if (i >= 0) EIN.liste[i] = vorher;
-      toast(`Speichern fehlgeschlagen (${vorher.lieferant}): ${err.message} – bitte nochmal.`, true);
+      einFehlerMelden(`Zahlung NICHT gespeichert (${vorher.lieferant}): ${err.message} – bitte nochmal.`);
     }
     einBadge(); einNeuZeichnen();
   });
@@ -328,22 +339,50 @@ async function hzHochladen(files) {
   if (HZ.laeuft) return toast('Bitte warten, es wird noch hochgeladen.', true);
   HZ.laeuft = true;
   const vorPosten = HZ.posten; HZ.posten = '';
-  const dop = [], fehl = []; let ok = 0;
+  const dop = [], fehl = []; let ok = 0, fertigHoch = 0;
+  // Ab 1.29.3: alle Dateien gleich nacheinander hochladen (der Server liest jede mehrere Sekunden lang aus), während du die erste schon
+  // beschreibst. Vorher startete die nächste Datei erst nach dem Ablegen der vorigen – jede Datei hieß dann erneut warten.
+  let kette = Promise.resolve();
+  const auftraege = files.map(f => {
+    const p = kette.then(async () => {
+      const gen = EIN_GEN;
+      const j = await srv('nachtrag', { name: f.name, typ: f.type || (/\.xml$/i.test(f.name) ? 'application/xml' : 'application/pdf'), b64: bytesB64(new Uint8Array(await f.arrayBuffer())), bezahlt: false });
+      fertigHoch++; hzStatusZeigen();
+      // Liste nur übernehmen, wenn sich in der App seitdem nichts geändert hat – sonst nur den neuen Beleg ergänzen.
+      if (gen === EIN_GEN && !EIN_OFFEN) einListeUebernehmen(j.liste);
+      else if (j.eintrag && EIN.liste && !EIN.liste.some(x => x.id === j.eintrag.id)) { EIN.liste.push(j.eintrag); EIN_GEN++; }
+      einBadge();
+      return j;
+    });
+    kette = p.catch(() => { fertigHoch++; });
+    return p;
+  });
+  let aktuell = 0;
+  function hzStatusZeigen() { HZ.status = `Beleg ${aktuell + 1} von ${files.length}` + (fertigHoch < files.length ? ` · hochgeladen ${fertigHoch} von ${files.length} (Texterkennung dauert je Datei einige Sekunden)` : ''); if (location.hash.startsWith('#/hinzu') && $('#modal').hidden) route(); const w = $('#hzwarte'); if (w) w.textContent = HZ.status; }
   try {
     for (const [i, f] of files.entries()) {
-      HZ.status = `Lade ${i + 1} von ${files.length}: ${f.name} … (Texterkennung dauert einige Sekunden)`; route();
+      aktuell = i; hzStatusZeigen();
       let j;
-      try { j = await srv('nachtrag', { name: f.name, typ: f.type || (/\.xml$/i.test(f.name) ? 'application/xml' : 'application/pdf'), b64: bytesB64(new Uint8Array(await f.arrayBuffer())), bezahlt: false }); }
+      const schon = await Promise.race([auftraege[i].then(() => true, () => true), hzWarte(300).then(() => false)]);
+      if (!schon) hzWarteFenster(f, `${i + 1} von ${files.length}`);
+      try { j = await auftraege[i]; }
       catch (err) { fehl.push(`${f.name}: ${err.message}`); continue; }
-      einListeUebernehmen(j.liste); einBadge();
       if (j.doppelt) { dop.push(`${f.name} → schon vorhanden (${j.doppelt.lieferant}, ${dde(j.doppelt.datum)})`); continue; }
-      HZ.status = `Beleg ${i + 1} von ${files.length}: bitte angeben, was es ist.`; route();
-      if (await hzFragen(j.eintrag, f, i === 0 ? vorPosten : '', `${i + 1} von ${files.length}`)) ok++;
+      const e = (EIN.liste || []).find(x => x.id === j.eintrag.id) || j.eintrag;
+      if (await hzFragen(e, f, i === 0 ? vorPosten : '', `${i + 1} von ${files.length}`)) ok++;
     }
-  } finally { HZ.laeuft = false; }
+  } finally { HZ.laeuft = false; if ($('#hzwarte')) closeModal(); }
   HZ.status = ''; route();
   toast(`${ok} Beleg${ok === 1 ? '' : 'e'} abgelegt${dop.length ? `, ${dop.length} schon vorhanden` : ''}${fehl.length ? `, ${fehl.length} Fehler` : ''}.`, !!fehl.length);
   if (dop.length || fehl.length) alert([...dop, ...fehl].join('\n'));
+}
+// Solange der Server die Datei noch ausliest: Vorschau schon zeigen, damit man den Beleg ansehen kann.
+function hzWarteFenster(file, zaehler) {
+  const url = URL.createObjectURL(new Blob([file], { type: sicherTyp(file.type, file.name) }));
+  const prev = /pdf/.test(file.type) || /\.pdf$/i.test(file.name) ? `<iframe src="${url}"></iframe>` : /image/.test(file.type) ? `<img src="${url}" alt="Beleg" style="max-width:100%">` : '<div class="empty">E-Rechnung (XML)</div>';
+  modal(`<div class="bar" style="margin-bottom:8px"><h2 style="margin:0">Neuer Beleg ${esc(zaehler)}</h2><span class="grow"></span><span class="small muted">${esc(file.name)}</span></div>
+  <div class="einbox"><div class="einprev">${prev}</div><div class="grid" style="align-content:start"><div class="banner"><span><b>Wird gelesen …</b> Betrag, Datum und Lieferant werden gleich ausgefüllt.</span></div><div class="small muted" id="hzwarte">${esc(HZ.status || '')}</div></div></div>`, async () => false, true);
+  setTimeout(() => URL.revokeObjectURL(url), 120000);
 }
 
 // Dialog „Was ist das?“ – liefert true, wenn abgelegt.

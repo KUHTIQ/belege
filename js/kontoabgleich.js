@@ -93,10 +93,36 @@ function kaPruefen(liste) {
   });
   return Z;
 }
+// Ab 1.29.3: Zeitraum jeder eingelesenen Datei merken (Konto, erste und letzte Buchung, Anzahl – keine Beträge, kein Dateiname),
+// damit man beim nächsten Export weiß, ab welchem Datum. Wird mit den App-Daten zwischen Handy und PC abgeglichen.
+const KA_ZEIT_MAX = 60;
+const kaZeitraeume = () => Array.isArray(S().kaZeitraeume) ? S().kaZeitraeume : [];
+const kaTagPlus = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+function kaZeitraumMerken(buchungen) {
+  const je = {};
+  buchungen.forEach(b => { const k = je[b.konto] ||= { konto: b.konto, von: b.datum, bis: b.datum, anzahl: 0 }; if (b.datum < k.von) k.von = b.datum; if (b.datum > k.bis) k.bis = b.datum; k.anzahl++; });
+  KA.zeitraum = Object.values(je).map(k => {
+    // Lücke zum bisher letzten Stand dieses Kontos?
+    const letzte = kaZeitraeume().filter(x => x.konto === k.konto).reduce((m, x) => (!m || x.bis > m.bis ? x : m), null);
+    return { ...k, eingelesen: today(), luecke: letzte && k.von > kaTagPlus(letzte.bis, 1) ? { von: kaTagPlus(letzte.bis, 1), bis: kaTagPlus(k.von, -1) } : null };
+  });
+  const alt = kaZeitraeume().filter(x => !KA.zeitraum.some(k => k.konto === x.konto && k.von === x.von && k.bis === x.bis));
+  S().kaZeitraeume = [...KA.zeitraum.map(({ luecke, ...k }) => k), ...alt].sort((a, b) => b.bis.localeCompare(a.bis) || a.konto.localeCompare(b.konto)).slice(0, KA_ZEIT_MAX);
+  save();
+}
+// Übersicht: je Konto der bisher abgedeckte Zeitraum und ab wann der nächste Export beginnen sollte.
+function kaZeitraumHtml() {
+  const l = kaZeitraeume(); if (!l.length) return '';
+  const konten = [...new Set(l.map(x => x.konto))].sort();
+  const stand = konten.map(k => { const xs = l.filter(x => x.konto === k); const bis = xs.reduce((m, x) => x.bis > m ? x.bis : m, ''), von = xs.reduce((m, x) => !m || x.von < m ? x.von : m, ''); return { k, von, bis }; });
+  return `<h2>Bisher eingelesen</h2>
+  <div class="grid g2">${stand.map(x => `<div class="card"><b>${esc(x.k)}</b><div class="small">abgeglichen bis <b>${dde(x.bis)}</b></div><div class="small muted">Nächster Export: <b>ab ${dde(kaTagPlus(x.bis, 1))}</b></div></div>`).join('')}</div>
+  <details style="margin-top:8px"><summary class="small">Alle eingelesenen Dateien (${l.length})</summary><table class="list"><thead><tr><th>Konto</th><th>Zeitraum</th><th class="r">Buchungen</th><th class="hide-m">eingelesen am</th></tr></thead><tbody>${l.map(x => `<tr><td>${esc(x.konto)}</td><td class="mono">${dde(x.von)} – ${dde(x.bis)}</td><td class="r mono">${esc(String(x.anzahl))}</td><td class="hide-m mono">${dde(x.eingelesen)}</td></tr>`).join('')}</tbody></table></details>`;
+}
 const kaPosten = z => ({ id: z.id, datum: z.datum, konto: z.konto, text: z.text, betrag: Math.round(z.betrag * 100) / 100, typ: '', hinweis: 'aus Kontoabgleich' + (z.art ? ' · ' + z.art : ''), quelle: 'kontoabgleich' });
 
 async function kaDatei(file) {
-  if (KA.laeuft) return; KA.laeuft = true; KA.fehler = ''; KA.datei = file.name; KA.neu = 0;
+  if (KA.laeuft) return; KA.laeuft = true; KA.fehler = ''; KA.zeitraum = null; KA.datei = file.name; KA.neu = 0;
   try {
     const buf = await file.arrayBuffer(); let text;
     try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { text = new TextDecoder('windows-1252').decode(buf); }
@@ -106,6 +132,7 @@ async function kaDatei(file) {
     if (!EIN.liste) await einLaden();
     if (!HZ.fehlend || !EIN.liste) throw new Error('Belege konnten nicht geladen werden – bitte Internet prüfen und erneut versuchen.');
     KA.zeilen = kaPruefen(buchungen);
+    kaZeitraumMerken(buchungen);
     const neu = KA.zeilen.filter(z => z.erg === 'fehlt');
     if (neu.length) {
       const j = await srv('fehlend', { neu: neu.map(kaPosten) }); HZ.fehlend = j.liste || HZ.fehlend; KA.neu = neu.length;
@@ -139,9 +166,11 @@ function viewKonto() {
     <b>${KA.laeuft ? 'Wird geprüft …' : 'CSV-Datei hierher ziehen oder hier tippen'}</b><br><span class="small muted">Sparkasse: Umsätze › Export › „CSV-CAMT V2“ · Amex: Umsätze › Herunterladen › CSV</span></label>
   <div class="bar"><label class="small">Buchungen ab&nbsp;<input type="date" value="${esc(kaStichtag())}" data-act="ka-stichtag" style="width:auto"></label><span class="grow"></span>${KA.datei ? `<span class="small muted">${esc(KA.datei)}</span>` : ''}</div>
   ${KA.fehler ? `<div class="banner err">${esc(KA.fehler)}</div>` : ''}
+  ${KA.zeitraum && KA.zeilen ? KA.zeitraum.map(k => `<div class="banner"><span><b>${esc(k.konto)}: Buchungen vom ${dde(k.von)} bis ${dde(k.bis)}</b> (${k.anzahl} Buchungen) eingelesen. Nächstes Mal ab <b>${dde(kaTagPlus(k.bis, 1))}</b> exportieren.${k.von < kaStichtag() ? ` Berücksichtigt ab ${dde(kaStichtag())} (Einstellung „Buchungen ab“).` : ''}</span></div>${k.luecke ? `<div class="banner warn"><span><b>Lücke:</b> Für ${esc(k.konto)} fehlen die Buchungen vom ${dde(k.luecke.von)} bis ${dde(k.luecke.bis)} – diesen Zeitraum bitte noch exportieren und einlesen.</span></div>` : ''}`).join('') : ''}
   ${KA.zeilen ? `<div class="bar" style="flex-wrap:wrap;gap:6px">${['neu', 'alle', 'liste', 'vielleicht', 'beleg', 'regel', 'einnahme'].filter(k => k === 'alle' || anz(k)).map(k => `<button class="btn sm ${KA.filter === k ? 'pri' : ''}" data-act="ka-filter" data-f="${k}">${k === 'alle' ? 'Alle' : L[k]} (${anz(k)})</button>`).join('')}</div>
   ${sicht.length ? `<table class="list"><thead><tr><th>Datum</th><th class="hide-m">Konto</th><th>Buchung</th><th class="r">Betrag</th><th>Ergebnis</th></tr></thead><tbody>${sicht.map(z => `<tr><td class="mono">${dde(z.datum)}</td><td class="hide-m small">${esc(z.konto)}</td><td>${esc(z.name)}<div class="small muted">${esc(z.vwz)}</div></td><td class="r mono">${eur(-z.betrag)}</td><td>${chip(z)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Keine Buchungen in dieser Auswahl.</div>'}
-  <p class="small muted">${Z.filter(z => z.erg !== 'einnahme').length} Ausgaben · ${anz('beleg')} mit Beleg · ${anz('liste')} in „Fehlende Belege“ · ${anz('regel')} ohne Beleg nötig${anz('vielleicht') ? ` · <b>${anz('vielleicht')} bitte prüfen</b>` : ''}. <a href="#/hinzu">Zu „Fehlende Belege“ →</a></p>` : ''}`;
+  <p class="small muted">${Z.filter(z => z.erg !== 'einnahme').length} Ausgaben · ${anz('beleg')} mit Beleg · ${anz('liste')} in „Fehlende Belege“ · ${anz('regel')} ohne Beleg nötig${anz('vielleicht') ? ` · <b>${anz('vielleicht')} bitte prüfen</b>` : ''}. <a href="#/hinzu">Zu „Fehlende Belege“ →</a></p>` : ''}
+  ${kaZeitraumHtml()}`;
 }
 async function kaUebernehmen(id) {
   const z = (KA.zeilen || []).find(x => x.id === id); if (!z) return;
