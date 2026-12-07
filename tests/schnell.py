@@ -167,6 +167,14 @@ def main():
         page.evaluate('() => { srv = window.__s0; }')
         ok(page.evaluate('() => !HZ.laeuft && $("#modal").hidden'), 'beide abgearbeitet, Fenster zu')
 
+        print('F15. Kontoabgleich: „Bisher eingelesen“ steht oben und erscheint auch leer (1.29.4)')
+        page.evaluate('''() => { S().kaZeitraeume = []; location.hash = '#/konto'; route(); }''')
+        page.wait_for_function('location.hash === "#/konto"')
+        page.evaluate('() => route()')
+        txt = page.evaluate('() => $("#app").textContent')
+        ok('Bisher eingelesen' in txt and 'Noch keine Einlesung gespeichert' in txt, 'leere Übersicht mit Erklärung')
+        ok(txt.index('Bisher eingelesen') < txt.index('CSV-Datei hierher'), 'Übersicht steht oben')
+
         print('F14. Kontoabgleich merkt sich den Zeitraum jeder Datei (1.29.3)')
         kopf = 'Auftragskonto;Buchungstag;Buchungstext;Verwendungszweck;Beguenstigter/Zahlungspflichtiger;Betrag\n'
         csv1 = kopf + 'DE00;03.11.26;Lastschrift;X;Händler A;-10,00\nDE00;28.11.26;Lastschrift;Y;Händler B;-20,00\n'
@@ -181,6 +189,32 @@ def main():
         ok('Bisher eingelesen' in txt and 'abgeglichen bis 05.12.2026' in txt, 'Übersicht „Bisher eingelesen“ mit Stand je Konto')
         page.evaluate('''async (t) => { await kaDatei(new File([t], 'umsatz2.csv')); }''', csv2)
         ok(page.evaluate('() => S().kaZeitraeume.length') == 2, 'gleiche Datei nochmal: kein doppelter Eintrag')
+
+        print('F16. Eingang: „Aussortiert“/„Selbst ablegen“ leeren – nur Ansicht (1.29.4)')
+        page.evaluate('''() => { S().einGeleert = {}; EIN.zeigeGeleert = ''; EINQ = '';
+          const b = { lieferant: 'X', betreff: '', postfach: 'invoice@kuhtiq.de', von: '', datei: '', dateiname: 'a.pdf', betrag: 1, waehrung: 'EUR', rnr: '', art: 'rechnung', typ: '', nr: '', notiz: '' };
+          EIN.liste = [{ ...b, id: 'ta1', lieferant: 'Muell Eins', datum: '2026-11-01', status: 'aussortiert', erfasst: '2026-11-01T10:00:00Z', geaendert: '2026-11-02T10:00:00Z' },
+            { ...b, id: 'ta2', lieferant: 'Muell Zwei', datum: '2026-11-03', status: 'aussortiert', erfasst: '2026-11-03T10:00:00Z' },
+            { ...b, id: 'te1', lieferant: 'Urkunde Eins', datum: '2026-11-04', status: 'eigen', erfasst: '2026-11-04T10:00:00Z' }];
+          EIN.filter = 'aussortiert'; location.hash = '#/eingang'; route(); }''')
+        page.wait_for_function('location.hash === "#/eingang"')
+        ok(page.locator('[data-act="ein-leeren"]').count() == 1, 'Knopf „Liste leeren“ da')
+        page.click('[data-act="ein-leeren"]')
+        txt = page.evaluate('() => $("#app").textContent')
+        ok('Muell Eins' not in txt and 'Muell Zwei' not in txt, 'Liste ist leer')
+        ok('2 geleerte wieder anzeigen' in txt and 'Aussortiert (0)' in txt, 'Zähler 0 und „… 2 geleerte wieder anzeigen“')
+        ok(page.evaluate('() => EIN.liste.length === 3 && !!S().einGeleert.aussortiert && !S().einGeleert.eigen'), 'nichts gelöscht, nur Zeitpunkt gemerkt (nur für diesen Reiter)')
+        page.click('[data-act="ein-geleert-zeigen"]')
+        ok('Muell Eins' in page.evaluate('() => $("#app").textContent'), 'geleerte wieder anzeigen')
+        page.click('[data-act="ein-geleert-zeigen"]')
+        page.evaluate('() => { EINQ = "Muell"; route(); }')
+        ok('Muell Zwei' in page.evaluate('() => $("#app").textContent'), 'Suche findet geleerte')
+        page.evaluate('''() => { EINQ = ''; EIN.liste.push({ ...EIN.liste[0], id: 'ta3', lieferant: 'Muell Neu', status: 'aussortiert', erfasst: '2026-12-01T10:00:00Z', geaendert: new Date(Date.now() + 60000).toISOString() }); route(); }''')
+        txt = page.evaluate('() => $("#app").textContent')
+        ok('Muell Neu' in txt and 'Muell Eins' not in txt, 'später Aussortiertes erscheint wieder')
+        page.evaluate('''() => { EIN.filter = 'eigen'; route(); }''')
+        ok('Urkunde Eins' in page.evaluate('() => $("#app").textContent'), '„Selbst ablegen“ unberührt')
+        page.evaluate('() => { EIN.liste = null; S().einGeleert = {}; EIN.filter = "neu"; }')
 
         print('F5. Server v20: Lesen ohne Sperre, Schreiben mit')
         ok(roh(page, {**k, 'cmd': 'ping'})['version'] >= 20, 'Server meldet v20')

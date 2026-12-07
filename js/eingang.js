@@ -52,14 +52,27 @@ async function einLaden(sammeln) {
   if (location.hash.startsWith('#/eingang') || location.hash.startsWith('#/hinzu') || location.hash.startsWith('#/uebersicht') || !location.hash || location.hash === '#/') { const ae = document.activeElement; if (!(ae && ae.matches && ae.matches('input,textarea,select')) && $('#modal').hidden) route(); }
 }
 function einBadge() { const n = (EIN.liste || []).filter(e => e.status === 'neu').length; document.querySelectorAll('.badge').forEach(b => { b.textContent = n || ''; b.hidden = !n; }); }
+const EIN_LEERBAR = ['aussortiert', 'eigen'];
+const einGeleert = () => (S().einGeleert && typeof S().einGeleert === 'object') ? S().einGeleert : {};
+function einLeeren(k) {
+  if (!EIN_LEERBAR.includes(k)) return;
+  const l = (EIN.liste || []).filter(e => e.status === k);
+  const t = l.reduce((m, e) => { const z = String(e.geaendert || e.erfasst || ''); return z > m ? z : m; }, new Date().toISOString());
+  S().einGeleert = { ...einGeleert(), [k]: t }; EIN.zeigeGeleert = ''; save(); route();
+  toast(`Liste geleert (${l.length}). Die Belege bleiben gespeichert – „… geleerte wieder anzeigen“ holt sie zurück in die Ansicht.`);
+}
 function viewEingang() {
   if (!srvOk()) return `<h1>Eingangsbelege</h1><div class="empty">Dafür muss zuerst der Abgleich eingerichtet sein (Einstellungen › Abgleich Handy ↔ PC).</div>`;
   if (!EIN.liste && !EIN.laden && !EIN.err) setTimeout(() => einLaden(), 0);
   const l = EIN.liste || [], f = EIN.filter;
   const inTab = (e, k) => k === 'alle' || (k === 'neu' && e.status === 'neu') || (k === 'aussortiert' && e.status === 'aussortiert') || (k === 'eigen' && e.status === 'eigen') || (k === 'geprueft' && e.status === 'geprueft' && istBeleg(e)) || (k === 'hochgeladen' && e.status === 'hochgeladen') || (k === 'info' && e.status === 'geprueft' && !istBeleg(e));
-  const cnt = k => l.filter(e => inTab(e, k)).length;
-  const qn = norm(EINQ);
-  const rows = l.filter(e => inTab(e, f) && (!qn || norm([e.lieferant, e.betreff, einRnr(e), e.dateiname, e.notiz, e.typ, fmt(e.betrag), dde(e.datum)].join(' ')).includes(qn))).sort((a, b) => (b.datum + b.erfasst).localeCompare(a.datum + a.erfasst));
+  // Ab 1.29.4: „Aussortiert“ und „Selbst ablegen“ lassen sich leeren – nur die Ansicht. Register, Gmail, Ablage, Dublettenschutz und Suche bleiben.
+  const qn = norm(EINQ), gl = einGeleert();
+  const versteckt = (e, k) => !!gl[k] && EIN_LEERBAR.includes(k) && e.status === k && String(e.geaendert || e.erfasst || '') <= gl[k];
+  const sichtbar = (e, k) => inTab(e, k) && (!versteckt(e, k) || !!qn || EIN.zeigeGeleert === k);
+  const cnt = k => l.filter(e => inTab(e, k) && !versteckt(e, k)).length;
+  const nGeleert = EIN_LEERBAR.includes(f) ? l.filter(e => inTab(e, f) && versteckt(e, f)).length : 0;
+  const rows = l.filter(e => sichtbar(e, f) && (!qn || norm([e.lieferant, e.betreff, einRnr(e), e.dateiname, e.notiz, e.typ, fmt(e.betrag), dde(e.datum)].join(' ')).includes(qn))).sort((a, b) => (b.datum + b.erfasst).localeCompare(a.datum + a.erfasst));
   const sum = rows.filter(e => e.waehrung !== 'USD' && istBeleg(e)).reduce((s2, e) => s2 + num(e.betrag), 0);
   const chip = e => e._speichert ? '<span class="chip">speichert …</span>' : (e.dublette && e.status === 'neu' ? '<span class="chip storniert">doppelt?</span> ' : '') + chip0(e);
   const chip0 = e => e.status === 'hochgeladen' ? `<span class="chip abgerechnet">${esc(e.typ)} · bei DATEV</span>${datevChip(e)}` : e.status === 'geprueft' && !istBeleg(e) ? `<span class="chip">${EIN_ARTKURZ[einArt(e)]}</span>` : e.status === 'neu' && !istBeleg(e) ? `<span class="chip offen">prüfen · ${EIN_ARTKURZ[einArt(e)]}?</span>` : e.status === 'geprueft' ? `<span class="chip bezahlt">${esc(e.typ)} ${String(e.nr).padStart(3, '0')}</span>${datevChip(e)}${einArt(e) === 'rechnung' && e.zahlung ? (e.zahlung.status === 'offen' ? ' <span class="chip offen">zu zahlen</span>' : e.zahlung.status === 'automatisch' ? ' <span class="chip">Lastschrift</span>' : ' <span class="chip bezahlt">bezahlt</span>') : ''}` : e.status === 'hochgeladen' ? `<span class="chip abgerechnet">bei DATEV</span>` : e.status === 'aussortiert' ? '<span class="chip storniert">aussortiert</span>' : e.status === 'eigen' ? '<span class="chip">selbst ablegen</span>' : '<span class="chip offen">prüfen</span>';
@@ -67,6 +80,7 @@ function viewEingang() {
   <div class="bar"><input class="search" placeholder="Suchen: Lieferant, Rechnungsnr., Betrag …" value="${esc(EINQ)}" data-f="einq"></div>
   <div class="tabs" style="margin-bottom:14px">${[['neu', 'Zu prüfen'], ['geprueft', 'Bereit für DATEV'], ['hochgeladen', 'Bei DATEV'], ['info', 'Info & Verlauf'], ['eigen', 'Selbst ablegen'], ['aussortiert', 'Aussortiert'], ['alle', 'Alle']].map(([k, t]) => `<a href="#/eingang" data-act="ein-filter" data-f="${k}" class="${f === k ? 'on' : ''}">${t}${k !== 'alle' ? ` (${cnt(k)})` : ''}</a>`).join('')}</div>
   ${EIN.err ? `<div class="banner err">${esc(EIN.err)}</div>` : ''}
+  ${EIN.liste && EIN_LEERBAR.includes(f) && (cnt(f) || nGeleert) ? `<div class="bar" style="flex-wrap:wrap;gap:6px">${cnt(f) ? `<button class="btn sm" data-act="ein-leeren" data-f="${f}" title="Blendet die Liste aus. Die Belege bleiben gespeichert (Drive/OneDrive), doppelte werden weiter erkannt, die Suche findet sie.">Liste leeren</button>` : ''}${nGeleert ? `<button class="btn sm" data-act="ein-geleert-zeigen" data-f="${f}">${EIN.zeigeGeleert === f ? `${nGeleert} geleerte wieder ausblenden` : `… ${nGeleert} geleerte wieder anzeigen`}</button>` : ''}<span class="small muted">Leeren blendet nur aus – nichts wird gelöscht.</span></div>` : ''}
   ${!EIN.liste ? `<div class="empty">${EIN.laden ? 'Belege werden geladen …' : 'Noch nichts geladen.'}</div>` : rows.length ? `${f === 'geprueft' ? (datevImEingang(), datevBannerHtml()) : ''}<table class="list"><thead><tr>${f === 'geprueft' ? `<th style="width:28px"><input type="checkbox" data-act="ein-alle-haken" title="alle an/aus" aria-label="alle Belege anhaken" ${rows.length && rows.every(e => EINAUSW.has(e.id)) ? 'checked' : ''}></th>` : ''}<th>Datum</th><th>Lieferant</th><th class="hide-m">Betreff</th><th class="hide-m">Postfach</th><th class="r">Betrag</th><th>Status</th></tr></thead><tbody>
   ${rows.map(e => `<tr data-ein="${esc(e.id)}">${f === 'geprueft' ? `<td style="width:28px"><input type="checkbox" data-act="ein-ausw" data-id="${esc(e.id)}" ${EINAUSW.has(e.id) ? 'checked' : ''}></td>` : ''}<td class="mono">${dde(e.datum)}</td><td>${esc(e.lieferant)}</td><td class="hide-m small">${esc(e.betreff)}</td><td class="hide-m small muted">${esc(String(e.postfach).split('@')[0])}</td><td class="r mono">${einBetrag(e)}</td><td>${chip(e)}</td></tr>`).join('')}
   </tbody></table><p class="small muted">Summe der angezeigten Belege in Euro: <b>${eur(sum)}</b></p>` : `<div class="empty">${f === 'neu' ? 'Keine neuen Belege – alles geprüft.' : 'Keine Belege in dieser Ansicht.'}</div>`}
@@ -171,7 +185,7 @@ function einSpeichernHintergrund(e, daten, blob, beleg, opt = {}) {
   const vorher = { ...e };
   ['lieferant', 'datum', 'betrag', 'waehrung', 'typ', 'notiz', 'rnr', 'art', 'label'].forEach(k => { if (daten[k] !== undefined) e[k] = daten[k]; });
   if (daten.zahlung) e.zahlung = { ...(e.zahlung || {}), ...daten.zahlung };
-  e.status = daten.status; e._speichert = true; EIN_OFFEN++; EIN_GEN++;
+  e.status = daten.status; e.geaendert = new Date().toISOString(); e._speichert = true; EIN_OFFEN++; EIN_GEN++;
   if (e.status !== 'hochgeladen') e.hochgeladenAm = '';
   const altPosten = e.posten || '';
   if (['neu', 'aussortiert', 'eigen'].includes(e.status) || !['rechnung', 'gutschrift'].includes(einArt(e))) e.posten = ''; else if (daten.posten !== undefined) e.posten = daten.posten;
@@ -294,7 +308,7 @@ async function hzFehlendLaden() {
   try { const j = await srv('fehlend', {}); HZ.fehlend = j.liste || []; }
   catch (e) { HZ.status = /Unbekannter Befehl/.test(e.message) ? 'Der Server muss noch aktualisiert werden (neue Version bereitstellen).' : e.message; HZ.fehlend = HZ.fehlend || []; }
   HZ.laden = false;
-  if (location.hash.startsWith('#/hinzu') && $('#modal').hidden) route();
+  if ((location.hash.startsWith('#/hinzu') || location.hash.startsWith('#/konto')) && $('#modal').hidden) route();
 }
 
 function viewHinzu() {

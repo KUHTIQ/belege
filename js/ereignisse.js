@@ -84,6 +84,8 @@ document.addEventListener('click', async e => {
         const f1 = $('#einf'); if (f1) { ['art', 'typ', 'lieferant', 'rnr', 'datum', 'betrag', 'waehrung', 'notiz', 'label', 'posten'].forEach(k => { if (alt[k] !== undefined && f1.elements[k]) f1.elements[k].value = alt[k]; }); f1.elements.art.dispatchEvent(new Event('change')); f1.elements.typ.dispatchEvent(new Event('change')); }
         toast('Rechnung neu ausgelesen.'); } catch (err) { toast('Auslesen fehlgeschlagen: ' + err.message, true); btn.disabled = false; btn.textContent = 'PDF neu auslesen'; } return; }
       case 'ein-filter': { e.preventDefault(); EIN.filter = btn.dataset.f; return route(); }
+      case 'ein-leeren': return einLeeren(btn.dataset.f);
+      case 'ein-geleert-zeigen': { EIN.zeigeGeleert = EIN.zeigeGeleert === btn.dataset.f ? '' : btn.dataset.f; return route(); }
       case 'ein-ausw': case 'ein-alle-haken': return;
       case 'ein-alle': { const ids = (EIN.liste || []).filter(x => x.status === 'geprueft' && istBeleg(x)).map(x => x.id); EINAUSW = EINAUSW.size >= ids.length ? new Set() : new Set(ids); return route(); }
       case 'ein-hoch': return einHochgeladen();
