@@ -33,7 +33,7 @@ const IGNORIEREN_STD = ['ionos'];
 const FEHLERDATEI = 'Fehlerprotokoll.txt';
 const MAILPROTOKOLL = 'Mailprotokoll.txt';
 const SICHERUNGEN = 'Sicherungen Server';
-const VERSION = 21;
+const VERSION = 22;
 const MAIL_TAGESLIMIT = 30;         // Versand von Rechnungen/Angeboten an Kunden je Tag
 const DATEV_TAGESLIMIT = 150;       // Versand an DATEV Upload Mail je Tag
 const DATEV_ABSENDER = 'operator@' + DOMAIN; // ab v17 (vorher vertrieb@); Kundenbelege gehen weiter von vertrieb@
@@ -455,7 +455,14 @@ function betragRaten(t) {
     if ((m[3].match(/\n/g) || []).length > 2) continue;
     if (/zwischen|netto|steuer|mwst|ust|vat|tax|subtotal|bezahlt|rabatt|skonto|versand|anzahl|menge/.test(vorn)) continue;
     if (/netto|exkl|excl|zzgl|zuzügl|ohne|subtotal|steuer(?!n)|vat\s*\d|mwst\s*\d|ust\s*\d|\d\s*%/.test(mitte.replace(/inkl\.?\s*(\d+\s*%\s*)?(mwst|ust|vat|steuer)|incl\.?\s*(\d+\s*%\s*)?(vat|tax)|inklusive\s*(mwst|ust)/g, ''))) continue;
-    const zahl = zahlLesen(m[5]), r = rang(m[2]);
+    let zahl = zahlLesen(m[5]); const r = rang(m[2]);
+    // Ab v22: Texterkennung stapelt Spalten („Zahlungsbetrag\n181,28 €\n34,44 €\n215,72 €“) – folgen zwei reine Betragszeilen
+    // mit netto + Steuer = brutto, gilt der Bruttobetrag.
+    if (/\n/.test(m[3])) {
+      const z = t.slice(re.lastIndex).split('\n').slice(1, 3), bz = /^[ \t]*(?:€|EUR|USD|\$)?[ \t]*(-?[0-9]{1,3}(?:[.,\s'][0-9]{3})*[.,][0-9]{2})[ \t]*(?:€|EUR|USD|\$)?[ \t]*$/i;
+      const a = z.length === 2 && z[0].match(bz), b = a && z[1].match(bz);
+      if (b) { const st = zahlLesen(a[1]), br = zahlLesen(b[1]); if (Math.abs(zahl + st - br) < 0.015) zahl = br; }
+    }
     if (zahl !== 0 && (!best || r > best.rang || (r === best.rang && Math.abs(zahl) >= Math.abs(best.betrag)))) best = { betrag: zahl, waehrung: /USD|\$/.test((m[4] || '') + (m[6] || '')) ? 'USD' : 'EUR', rang: r };
     re.lastIndex = m.index + m[1].length + m[2].length; // überlappende Treffer zulassen
   }
