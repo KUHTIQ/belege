@@ -20,6 +20,8 @@ const F = [
   ['Total\nEUR 13,60', 13.6],
   ['Rechnungsbetrag 415,31 €  IBAN DE12', 415.31],
   ['Betrag 1 Stk 5,00\nGesamtbetrag 5,95', 5.95],
+  ['Gesamtbetrag brutto   2.380,00 EUR\nDer Rechnungsbetrag ist bis zum 01.12.2026 fällig.', 2380],
+  ['Total gross   36,000.00 EUR\nDer Rechnungsbetrag ist bis zum 23.11.2026 fällig.', 36000],
   ['Keine Beträge hier', null],
 ];
 let f = 0;

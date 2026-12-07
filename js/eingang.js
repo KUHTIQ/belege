@@ -153,8 +153,8 @@ async function einOeffnen(id) {
   try {
     const j = await einDatei(id);
     const bytes = Uint8Array.from(atob(j.b64), c => c.charCodeAt(0)); EIN.blob = new Blob([bytes], { type: sicherTyp(j.typ, e.dateiname) }); j.typ = EIN.blob.type;
-    const url = URL.createObjectURL(EIN.blob), el = $('#einprev'); if (!el) return;
-    el.innerHTML = /xml/.test(j.typ) ? `<div class="empty">E-Rechnung (XML) – Original wird unverändert aufbewahrt.</div><a class="btn sm" href="${url}" download="${esc(e.dateiname)}">XML herunterladen</a>` : /pdf/.test(j.typ) ? `<iframe src="${url}"></iframe><a class="btn sm" href="${url}" target="_blank" rel="noopener" style="margin-top:6px">PDF in neuem Fenster</a>` : `<img src="${url}" alt="Beleg" style="max-width:100%">`;
+    const el = $('#einprev'); if (!el) return;
+    if (!(await belegAnsicht(el, EIN.blob, e.dateiname))) { const url = URL.createObjectURL(EIN.blob); el.innerHTML = `<div class="empty">E-Rechnung (XML) – Original wird unverändert aufbewahrt.</div><a class="btn sm" href="${url}" download="${esc(e.dateiname)}">XML herunterladen</a>`; }
   } catch (err) { const el = $('#einprev'); if (el) el.innerHTML = `<div class="empty">Vorschau nicht möglich: ${esc(err.message)}</div>`; }
 }
 // Speichern im Hintergrund: Eintrag sofort lokal ändern, Aufrufe nacheinander an den Server (der arbeitet ohnehin einen nach dem anderen ab).
@@ -254,7 +254,7 @@ function einNachtragForm() {
     const neu = [], dop = [], fehl = [];
     for (const [i, f] of files.entries()) {
       st.textContent = `Lade ${i + 1} von ${files.length}: ${f.name} … (Texterkennung dauert einige Sekunden)`;
-      try { const j = await srv('nachtrag', { name: f.name, typ: f.type || (/\.xml$/i.test(f.name) ? 'application/xml' : 'application/pdf'), b64: bytesB64(new Uint8Array(await f.arrayBuffer())), bezahlt: bez }); EIN.liste = j.liste; if (j.doppelt) dop.push(`${f.name} → schon vorhanden (${j.doppelt.lieferant}, ${dde(j.doppelt.datum)})`); else neu.push(j.eintrag); }
+      try { const j = await srv('nachtrag', { name: f.name, typ: f.type || (/\.xml$/i.test(f.name) ? 'application/xml' : 'application/pdf'), b64: bytesB64(new Uint8Array(await f.arrayBuffer())), text: await pdfTextLesen(f), bezahlt: bez }); EIN.liste = j.liste; if (j.doppelt) dop.push(`${f.name} → schon vorhanden (${j.doppelt.lieferant}, ${dde(j.doppelt.datum)})`); else neu.push(j.eintrag); }
       catch (err) { fehl.push(`${f.name}: ${err.message}`); }
     }
     einBadge(); EIN.filter = 'neu'; route();
@@ -360,7 +360,7 @@ async function hzHochladen(files) {
   const auftraege = files.map(f => {
     const p = kette.then(async () => {
       const gen = EIN_GEN;
-      const j = await srv('nachtrag', { name: f.name, typ: f.type || (/\.xml$/i.test(f.name) ? 'application/xml' : 'application/pdf'), b64: bytesB64(new Uint8Array(await f.arrayBuffer())), bezahlt: false });
+      const j = await srv('nachtrag', { name: f.name, typ: f.type || (/\.xml$/i.test(f.name) ? 'application/xml' : 'application/pdf'), b64: bytesB64(new Uint8Array(await f.arrayBuffer())), text: await pdfTextLesen(f), bezahlt: false });
       fertigHoch++; hzStatusZeigen();
       // Liste nur übernehmen, wenn sich in der App seitdem nichts geändert hat – sonst nur den neuen Beleg ergänzen.
       if (gen === EIN_GEN && !EIN_OFFEN) einListeUebernehmen(j.liste);
@@ -392,11 +392,9 @@ async function hzHochladen(files) {
 }
 // Solange der Server die Datei noch ausliest: Vorschau schon zeigen, damit man den Beleg ansehen kann.
 function hzWarteFenster(file, zaehler) {
-  const url = URL.createObjectURL(new Blob([file], { type: sicherTyp(file.type, file.name) }));
-  const prev = /pdf/.test(file.type) || /\.pdf$/i.test(file.name) ? `<iframe src="${url}"></iframe>` : /image/.test(file.type) ? `<img src="${url}" alt="Beleg" style="max-width:100%">` : '<div class="empty">E-Rechnung (XML)</div>';
   modal(`<div class="bar" style="margin-bottom:8px"><h2 style="margin:0">Neuer Beleg ${esc(zaehler)}</h2><span class="grow"></span><span class="small muted">${esc(file.name)}</span></div>
-  <div class="einbox"><div class="einprev">${prev}</div><div class="grid" style="align-content:start"><div class="banner"><span><b>Wird gelesen …</b> Betrag, Datum und Lieferant werden gleich ausgefüllt.</span></div><div class="small muted" id="hzwarte">${esc(HZ.status || '')}</div></div></div>`, async () => false, true);
-  setTimeout(() => URL.revokeObjectURL(url), 120000);
+  <div class="einbox"><div class="einprev" id="hzprev"><div class="empty">E-Rechnung (XML)</div></div><div class="grid" style="align-content:start"><div class="banner"><span><b>Wird gelesen …</b> Betrag, Datum und Lieferant werden gleich ausgefüllt.</span></div><div class="small muted" id="hzwarte">${esc(HZ.status || '')}</div></div></div>`, async () => false, true);
+  belegAnsicht($('#hzprev'), new Blob([file], { type: sicherTyp(file.type, file.name) }), file.name);
 }
 
 // Dialog „Was ist das?“ – liefert true, wenn abgelegt.
@@ -406,8 +404,6 @@ async function hzFragen(e, file, postenVor, zaehler) {
   const z = e.zahlung || {};
   const wasV = best ? 'nachzuegler' : !istBeleg(e) ? 'info' : z.status === 'bezahlt' ? 'bezahlt' : z.status === 'automatisch' ? 'lastschrift' : 'offen';
   const typV = (best && best.p.typ) || e.typVorschlag || '';
-  const url = URL.createObjectURL(new Blob([file], { type: sicherTyp(file.type, file.name) }));
-  const prev = /pdf/.test(file.type) || /\.pdf$/i.test(file.name) ? `<iframe src="${url}"></iframe>` : /image/.test(file.type) ? `<img src="${url}" alt="Beleg" style="max-width:100%">` : '<div class="empty">E-Rechnung (XML) – das Original wird unverändert aufbewahrt.</div>';
   let ergebnis = false, fertig = false;
   const cb = async act => {
     const fd = Object.fromEntries(new FormData($('#hzf')));
@@ -433,7 +429,7 @@ async function hzFragen(e, file, postenVor, zaehler) {
     ergebnis = was !== 'spaeter'; fertig = true; return true;
   };
   modal(`<div class="bar" style="margin-bottom:8px"><h2 style="margin:0">Neuer Beleg ${esc(zaehler)}</h2><span class="grow"></span><span class="small muted">${esc(file.name)}</span></div>
-  <div class="einbox"><div class="einprev">${prev}</div>
+  <div class="einbox"><div class="einprev" id="hzprev"><div class="empty">E-Rechnung (XML) – das Original wird unverändert aufbewahrt.</div></div>
   <form class="grid" id="hzf" style="align-content:start">
     ${e.dublette ? (() => { const d = (EIN.liste || []).find(x => x.id === e.dublette); return `<div class="banner warn">Möglicherweise doppelt${d ? `: schon vorhanden als ${esc(d.lieferant)} ${esc(einRnr(d))} vom ${dde(d.datum)}` : ''}. Dann „Aussortieren“.</div>`; })() : ''}
     <div><label>Was ist das?</label><div class="hzwas">${HZ_WAS.map(([k, t, h]) => `<label><input type="radio" name="was" value="${k}" ${k === wasV ? 'checked' : ''}><span>${t}<small>${h}</small></span></label>`).join('')}</div></div>
@@ -446,6 +442,7 @@ async function hzFragen(e, file, postenVor, zaehler) {
     <div class="small muted">Wird automatisch die Ablage in Google Drive${FS.ok ? ' und OneDrive' : ''}.</div>
   </form></div>
   <div class="actions"><button class="btn danger" data-m="aussortiert" style="margin-right:auto">Aussortieren</button><button class="btn" data-m="eigen" title="Urkunde oder Dokument ohne Bezug zur Buchhaltung – geht nicht zu DATEV, du legst es selbst ab">Kein Beleg – selbst ablegen</button><button class="btn pri" data-m="ok">Ablegen</button></div>`, cb, true);
+  belegAnsicht($('#hzprev'), new Blob([file], { type: sicherTyp(file.type, file.name) }), file.name);
   const f = $('#hzf');
   const umschalten = () => {
     const was = (f.querySelector('[name=was]:checked') || {}).value;
@@ -459,7 +456,6 @@ async function hzFragen(e, file, postenVor, zaehler) {
   f.addEventListener('change', umschalten); umschalten();
   // warten, bis der Dialog zu ist (auch bei Klick daneben / Esc)
   while (!fertig && !$('#modal').hidden && MODALCB === cb) await hzWarte(300);
-  URL.revokeObjectURL(url);
   return ergebnis;
 }
 

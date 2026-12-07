@@ -33,7 +33,7 @@ const IGNORIEREN_STD = ['ionos'];
 const FEHLERDATEI = 'Fehlerprotokoll.txt';
 const MAILPROTOKOLL = 'Mailprotokoll.txt';
 const SICHERUNGEN = 'Sicherungen Server';
-const VERSION = 20;
+const VERSION = 21;
 const MAIL_TAGESLIMIT = 30;         // Versand von Rechnungen/Angeboten an Kunden je Tag
 const DATEV_TAGESLIMIT = 150;       // Versand an DATEV Upload Mail je Tag
 const DATEV_ABSENDER = 'operator@' + DOMAIN; // ab v17 (vorher vertrieb@); Kundenbelege gehen weiter von vertrieb@
@@ -93,7 +93,7 @@ function doPost(e) {
     if (r.cmd === 'eingangDatei') { const e2 = register().find(x => x.id === r.id); if (!e2) throw new Error('Beleg nicht gefunden'); const b = DriveApp.getFileById(e2.datei).getBlob(); return aus({ ok: true, typ: b.getContentType(), b64: Utilities.base64Encode(b.getBytes()) }); }
     // Ab v20: mit knapp:true ohne die ganze Liste (die App holt sie danach einmal ohne Sperre) – spart je Klick die Übertragung aller Belege.
     if (r.cmd === 'eingangSetzen') { const e2 = setzen(r); return aus({ ok: true, eintrag: e2, liste: r.knapp ? undefined : vorschlaege(register()), fehlend: r.posten || r.postenGeaendert ? fehlendListe() : undefined }); }
-    if (r.cmd === 'nachtrag') { const l = register(), b = Utilities.newBlob(Utilities.base64Decode(String(r.b64 || '')), dateiTyp(r.typ, r.name), sauber(r.name || 'Beleg.pdf').slice(0, 150) || 'Beleg.pdf'); const x = nachtragAnlegen(b, l, r.bezahlt); registerSpeichern(l); return aus({ ok: true, doppelt: x.doppelt || null, eintrag: x.eintrag || null, liste: vorschlaege(l) }); }
+    if (r.cmd === 'nachtrag') { const l = register(), b = Utilities.newBlob(Utilities.base64Decode(String(r.b64 || '')), dateiTyp(r.typ, r.name), sauber(r.name || 'Beleg.pdf').slice(0, 150) || 'Beleg.pdf'); const x = nachtragAnlegen(b, l, r.bezahlt, r.text); registerSpeichern(l); return aus({ ok: true, doppelt: x.doppelt || null, eintrag: x.eintrag || null, liste: vorschlaege(l) }); }
     if (r.cmd === 'hochgeladen') return aus({ ok: true, anzahl: hochgeladen(r.ids || [], r.datum, r.zurueck), liste: vorschlaege(register()) });
     if (r.cmd === 'ignorieren') { if (r.liste) PropertiesService.getScriptProperties().setProperty('ignorieren', JSON.stringify(r.liste.map(x => String(x).toLowerCase().trim()).filter(Boolean))); return aus({ ok: true, ignorieren: ignorierListe() }); }
     if (r.cmd === 'zahlungSetzen') return aus({ ok: true, eintrag: zahlungSetzen(r), liste: r.knapp ? undefined : register() });
@@ -447,7 +447,7 @@ function lieferantenKorrigieren() {
 function betragRaten(t) {
   // Ab v20: Zahl darf auch in der nächsten Zeile stehen (OCR trennt Tabellenzellen); „inkl. MwSt“ zählt (nur netto/zzgl./Steuerzeilen nicht);
   // bei gleichem Rang gewinnt der größere Betrag (Endbetrag ist meist der größte).
-  const re = /([a-zäöüß]*)[ \t]?(offener betrag|gesamtbetrag|rechnungsbetrag|rechnungssumme|bruttobetrag|gesamtsumme|endbetrag|endsumme|zahlbetrag|zu zahlen|amount paid|amount due|balance due|grand total|total amount|invoice total|total|summe|gesamt|brutto|betrag)([^0-9€$]{0,40}?)(€|EUR|USD|US\$|\$)?[ \t]*(-?[0-9]{1,3}(?:[.,\s'][0-9]{3})*[.,][0-9]{2})(?![0-9])[ \t]*(€|EUR|USD|\$)?/gi;
+  const re = /([a-zäöüß]*)[ \t]?(offener betrag|gesamtbetrag|rechnungsbetrag|rechnungssumme|bruttobetrag|gesamtsumme|endbetrag|endsumme|zahlbetrag|zu zahlen|amount paid|amount due|balance due|grand total|total amount|invoice total|total|summe|gesamt|brutto|betrag)([^0-9€$]{0,40}?)(€|EUR|USD|US\$|\$)?[ \t]*(-?[0-9]{1,3}(?:[.,\s'][0-9]{3})*[.,][0-9]{2})(?![0-9]|\.[0-9])[ \t]*(€|EUR|USD|\$)?/gi; // ab v21: kein Datum (01.12.2026)
   const rang = w => /offener betrag|rechnungsbetrag|rechnungssumme|gesamtbetrag|bruttobetrag|endbetrag|endsumme|zahlbetrag|zu zahlen|amount due|amount paid|balance due|grand total|total amount|invoice total/i.test(w) ? 3 : /gesamtsumme|total|gesamt|brutto/i.test(w) ? 2 : 1;
   let m, best = null;
   while ((m = re.exec(t))) {
@@ -664,13 +664,16 @@ function dublettePruefen(e2, l) {
   if (d) e2.dublette = d.id;
 }
 // Nachgereichter Beleg (aus der App hochgeladen oder im Drive-Ordner „Nachträge“ abgelegt).
-function nachtragAnlegen(blob, l, bezahlt) {
+// Ab v21: Die App schickt den Text eingebetteter PDFs mit (pdf.js) – dann entfällt die Texterkennung (spart je Beleg mehrere Sekunden).
+// Nur wenn darin ein Betrag erkennbar ist; sonst (Scan, Foto, ungewöhnlicher Aufbau) wie bisher per Texterkennung.
+function textAusApp(t) { t = typeof t === 'string' ? t.slice(0, 30000) : ''; return t.replace(/\s/g, '').length >= 80 && betragRaten(t).betrag !== null ? t : ''; }
+function nachtragAnlegen(blob, l, bezahlt, appText) {
   md5Nachholen(l, 400);
   const h = md5(blob), gleich = l.find(x => x.md5 === h);
   if (gleich) return { doppelt: { id: gleich.id, lieferant: gleich.lieferant, datum: gleich.datum, status: gleich.status, dateiname: gleich.dateiname } };
   const orig = blob.getName() || 'Beleg.pdf';
   const f = ordner([...EIN, ST.neu], true).createFile(blob);
-  const pt = pdfText(f.getId());
+  const pt = textAusApp(appText) || pdfText(f.getId());
   const stamm = sauber(orig.replace(/\.[a-z0-9]+$/i, '').replace(/[_]+/g, ' ').replace(/\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\.\d{1,2}\.\d{2,4}\b/g, '')).slice(0, 40);
   const e2 = { id: 'n' + Utilities.getUuid().replace(/-/g, '').slice(0, 14), msg: '', thread: '', datum: datumRaten(pt) || heute(), von: '', lieferant: lieferantAusPdf(pt) || stamm || 'Unbekannt', betreff: 'Nachgereicht: ' + orig, postfach: 'Nachtrag', datei: f.getId(), dateiname: '', md5: h, betrag: null, waehrung: 'EUR', rnr: '', art: /gutschrift|credit note|erstattung/i.test(pt) ? 'gutschrift' : 'rechnung', bezug: '', status: 'neu', typ: '', nr: '', notiz: '', quelle: 'nachtrag', erfasst: new Date().toISOString() };
   analysieren(e2, true, orig, pt);
