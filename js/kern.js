@@ -1,7 +1,7 @@
 /* KUHTIQ Operator – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 /* KUHTIQ Operator – Kern: Hilfen, Datenmodell, Speicher, Rechnen, Kunden, Nummern, Belege, Router, Modal, Combo-Suche. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
-const APPVERSION = '1.30.0';
+const APPVERSION = '1.30.1';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -167,7 +167,7 @@ async function folderConnect(pickNew) {
   try {
     if (pickNew || !FS.handle) { FS.handle = await window.showDirectoryPicker({ id: 'kuhtiq', mode: 'readwrite', startIn: 'documents' }); await kvSet('dir', FS.handle); }
     FS.ok = (await FS.handle.requestPermission({ mode: 'readwrite' })) === 'granted';
-    if (FS.ok) { await folderSync(); toast('Ordner verbunden: ' + FS.handle.name); await pdfAlle(true); }
+    if (FS.ok) { await folderSync(); toast('Ordner verbunden: ' + FS.handle.name); await pdfAlle(true); if (typeof oneDriveSpiegeln === 'function') setTimeout(() => oneDriveSpiegeln(true), 300); }
   } catch (e) { if (e.name !== 'AbortError') toast('Ordner konnte nicht verbunden werden: ' + e.message, true); }
   renderStorage(); route();
 }

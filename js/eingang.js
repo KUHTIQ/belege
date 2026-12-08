@@ -79,7 +79,7 @@ function viewEingang() {
   return `<div class="bar"><h1 style="margin:0">Eingangsbelege</h1><span class="grow"></span><a class="btn" href="#/hinzu">+ Beleg hinzufügen</a><button class="btn pri" data-act="ein-sammeln" ${EIN.laden ? 'disabled' : ''}>${EIN.laden ? 'Lädt …' : 'Jetzt einsammeln'}</button></div>
   <div class="bar"><input class="search" placeholder="Suchen: Lieferant, Rechnungsnr., Betrag …" value="${esc(EINQ)}" data-f="einq"></div>
   <div class="tabs" style="margin-bottom:14px">${[['neu', 'Zu prüfen'], ['geprueft', 'Bereit für DATEV'], ['hochgeladen', 'Bei DATEV'], ['info', 'Info & Verlauf'], ['eigen', 'Selbst ablegen'], ['aussortiert', 'Aussortiert'], ['alle', 'Alle']].map(([k, t]) => `<a href="#/eingang" data-act="ein-filter" data-f="${k}" class="${f === k ? 'on' : ''}">${t}${k !== 'alle' ? ` (${cnt(k)})` : ''}</a>`).join('')}</div>
-  ${EIN.err ? `<div class="banner err">${esc(EIN.err)}</div>` : ''}
+  ${EIN.err ? `<div class="banner err">${esc(EIN.err)}</div>` : ''}${FS.ok ? odHinweisHtml() : ''}
   ${EIN.liste && EIN_LEERBAR.includes(f) && (cnt(f) || nGeleert) ? `<div class="bar" style="flex-wrap:wrap;gap:6px">${cnt(f) ? `<button class="btn sm" data-act="ein-leeren" data-f="${f}" title="Blendet die Liste aus. Die Belege bleiben gespeichert (Drive/OneDrive), doppelte werden weiter erkannt, die Suche findet sie.">Liste leeren</button>` : ''}${nGeleert ? `<button class="btn sm" data-act="ein-geleert-zeigen" data-f="${f}">${EIN.zeigeGeleert === f ? `${nGeleert} geleerte wieder ausblenden` : `… ${nGeleert} geleerte wieder anzeigen`}</button>` : ''}<span class="small muted">Leeren blendet nur aus – nichts wird gelöscht.</span></div>` : ''}
   ${!EIN.liste ? `<div class="empty">${EIN.laden ? 'Belege werden geladen …' : 'Noch nichts geladen.'}</div>` : rows.length ? `${f === 'geprueft' ? (datevImEingang(), datevBannerHtml()) : ''}<table class="list"><thead><tr>${f === 'geprueft' ? `<th style="width:28px"><input type="checkbox" data-act="ein-alle-haken" title="alle an/aus" aria-label="alle Belege anhaken" ${rows.length && rows.every(e => EINAUSW.has(e.id)) ? 'checked' : ''}></th>` : ''}<th>Datum</th><th>Lieferant</th><th class="hide-m">Betreff</th><th class="hide-m">Postfach</th><th class="r">Betrag</th><th>Status</th></tr></thead><tbody>
   ${rows.map(e => `<tr data-ein="${esc(e.id)}">${f === 'geprueft' ? `<td style="width:28px"><input type="checkbox" data-act="ein-ausw" data-id="${esc(e.id)}" ${EINAUSW.has(e.id) ? 'checked' : ''}></td>` : ''}<td class="mono">${dde(e.datum)}</td><td>${esc(e.lieferant)}</td><td class="hide-m small">${esc(e.betreff)}</td><td class="hide-m small muted">${esc(String(e.postfach).split('@')[0])}</td><td class="r mono">${einBetrag(e)}</td><td>${chip(e)}</td></tr>`).join('')}
@@ -503,28 +503,51 @@ async function odAblegen(e, blob) {
     map[e.id] = p.join('/'); await kvSet('odSpiegel', map);
   } catch (err) { toast('OneDrive-Ablage fehlgeschlagen: ' + err.message, true); }
 }
-let ODLAUF = false;
-async function oneDriveSpiegeln() {
-  if (!FS.ok || !srvOk() || !EIN.liste || ODLAUF) return;
-  ODLAUF = true; let n = 0;
+let ODLAUF = 0;
+// Ab 1.30.1: jeder Beleg einzeln abgesichert (ein Fehler hält die anderen nicht mehr auf), jeder Schritt mit Zeitlimit
+// (ein hängender Zugriff blockiert nicht mehr alle folgenden Läufe), Ergebnis in OD_STAND für den Hinweis im Eingang.
+const OD_STAND = { zeit: 0, offen: 0, fehler: [], gemeldet: 0 };
+const odFrist = (pr, ms = 60000) => Promise.race([pr, new Promise((_, nein) => setTimeout(() => nein(new Error('Zeitüberschreitung')), ms))]);
+function odOffen(map) { return (EIN.liste || []).filter(e => { const p = einPfad(e); return (map[e.id] || '') !== (p ? p.join('/') : ''); }).length; }
+async function oneDriveSpiegeln(vonHand) {
+  if (!FS.ok || !srvOk() || !EIN.liste) return;
+  if (ODLAUF && Date.now() - ODLAUF < 180000) return; // läuft schon (höchstens 3 Min., danach gilt er als hängengeblieben)
+  ODLAUF = Date.now(); let n = 0, mehr = false; const fehler = [];
+  let map = {};
   try {
-    const map = (await kvGet('odSpiegel')) || {}; let geaendert = false;
+    map = (await kvGet('odSpiegel')) || {};
     for (const e of EIN.liste) {
       const p = einPfad(e), key = p ? p.join('/') : '';
       if ((map[e.id] || '') === key) continue;
-      if (map[e.id]) await odLoeschen(map[e.id].split('/'));
-      if (e.status === 'hochgeladen' && e.typ) await odLoeschen(['Eingangsbelege', '2 Bereit für DATEV', e.typ, e.dateiname]);
-      if (!key) { delete map[e.id]; geaendert = true; continue; }
-      if (!(await odGibts(p))) {
-        if (n >= 10) continue; // Rest beim nächsten Lauf
-        const j = await einDatei(e.id);
-        await writePath(p, new Blob([Uint8Array.from(atob(j.b64), c => c.charCodeAt(0))], { type: j.typ })); n++;
-      }
-      map[e.id] = key; geaendert = true;
+      try {
+        if (map[e.id]) await odFrist(odLoeschen(map[e.id].split('/')));
+        if (e.status === 'hochgeladen' && e.typ) await odFrist(odLoeschen(['Eingangsbelege', '2 Bereit für DATEV', e.typ, e.dateiname]));
+        if (!key) { delete map[e.id]; continue; }
+        if (!(await odFrist(odGibts(p)))) {
+          if (n >= 10) { mehr = true; continue; } // Rest beim nächsten Lauf
+          const j = await odFrist(einDatei(e.id), 120000);
+          await odFrist(writePath(p, new Blob([Uint8Array.from(atob(j.b64), c => c.charCodeAt(0))], { type: j.typ })));
+          n++;
+        }
+        map[e.id] = key; await kvSet('odSpiegel', map);
+      } catch (err) { fehler.push({ name: e.dateiname || e.betreff || e.id, msg: err && err.message || String(err) }); console.warn('OneDrive-Spiegel', e.dateiname, err); }
     }
-    if (geaendert) await kvSet('odSpiegel', map);
-    if (n) toast(`${n} Eingangsbeleg${n === 1 ? '' : 'e'} im OneDrive-Ordner abgelegt.`);
-  } catch (err) { console.warn('OneDrive-Spiegel', err); }
-  finally { ODLAUF = false; }
-  if (n >= 10) setTimeout(oneDriveSpiegeln, 2000);
+  } catch (err) { fehler.push({ name: 'OneDrive-Ordner', msg: err && err.message || String(err) }); console.warn('OneDrive-Spiegel', err); }
+  finally { ODLAUF = 0; }
+  const vorher = odHinweisHtml();
+  OD_STAND.zeit = Date.now(); OD_STAND.fehler = fehler; OD_STAND.offen = odOffen(map);
+  if (n) toast(`${n} Eingangsbeleg${n === 1 ? '' : 'e'} im OneDrive-Ordner abgelegt.`);
+  if (fehler.length && (vonHand || (!n && Date.now() - OD_STAND.gemeldet > 600000))) OD_STAND.gemeldet = Date.now(), toast(`OneDrive: ${fehler.length} Beleg${fehler.length === 1 ? '' : 'e'} nicht abgelegt – ${fehler[0].name}: ${fehler[0].msg}`, true);
+  else if (vonHand && !n) toast('OneDrive-Ordner ist vollständig.');
+  if (location.hash.startsWith('#/eingang') && odHinweisHtml() !== vorher) route(); // nur neu zeichnen, wenn sich der Hinweis ändert
+  if (mehr) setTimeout(oneDriveSpiegeln, 2000);
 }
+function odHinweisHtml() {
+  if (!EIN.liste || !OD_STAND.zeit) return '';
+  if (!OD_STAND.offen && !OD_STAND.fehler.length) return '';
+  return `<div class="banner warn"><span><b>OneDrive:</b> ${OD_STAND.offen} Beleg${OD_STAND.offen === 1 ? '' : 'e'} noch nicht im OneDrive-Ordner${OD_STAND.fehler.length ? ` – zuletzt fehlgeschlagen: ${esc(OD_STAND.fehler[0].name)} (${esc(OD_STAND.fehler[0].msg)})` : ''}. <button class="btn sm pri" data-act="od-spiegeln">Jetzt in OneDrive ablegen</button></span></div>`;
+}
+
+// Ab 1.30.1: beim Zurückkehren in die App (PC) fehlende OneDrive-Ablagen nachholen, höchstens alle 2 Min.
+let OD_SICHTBAR = 0;
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && FS.ok && Date.now() - OD_SICHTBAR > 120000) { OD_SICHTBAR = Date.now(); setTimeout(oneDriveSpiegeln, 1500); } });

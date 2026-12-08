@@ -202,6 +202,9 @@ def main():
     print('14. Sofortige Reaktion (tests/schnell.py: Belege/Zu zahlen im Hintergrund speichern, Server v20)')
     import schnell
     FEHLER.extend(schnell.main())
+    print('15. OneDrive-Ablage (tests/onedrive.py: einzelner Fehler stoppt nicht alles, Hinweis + Knopf, nach Verbinden sofort)')
+    import onedrive
+    FEHLER.extend(onedrive.main())
     print()
     if FEHLER:
         print(f'{len(FEHLER)} Fehler.')

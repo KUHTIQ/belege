@@ -70,6 +70,7 @@ document.addEventListener('click', async e => {
   try {
     switch (act) {
       case 'folder': return folderConnect(false);
+      case 'od-spiegeln': toast('Lege fehlende Belege im OneDrive-Ordner ab …'); return oneDriveSpiegeln(true);
       case 'folder-new': return folderConnect(true);
       case 'pdf-alle': return pdfAlle(false);
       case 'pdf-drive': return pdfsNachDrive();
