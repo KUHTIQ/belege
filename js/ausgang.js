@@ -35,7 +35,7 @@ function viewEditor(b) {
     if (b.art === 'rechnung' && b.status === 'offen') acts.push(`<button class="btn gold" data-act="zahlung" data-id="${esc(b.id)}">Zahlung erfassen</button>`);
     if (b.art === 'rechnung' && b.status !== 'storniert') acts.push(`<button class="btn danger" data-act="storno">Stornieren</button>`);
     acts.unshift(`<button class="btn pri" data-act="mail">✉ Per E-Mail senden</button>`);
-    banner = `<div class="banner lock"><span>🔒 <b>${ART[b.art]} ${esc(b.nummer)}</b> ist abgeschlossen und kann nicht mehr geändert werden.</span><span class="grow"></span>${acts.join('')}</div>`;
+    banner = `<div class="banner lock"><span>🔒 <b>${ART[b.art]} ${esc(b.nummer)}</b> ist abgeschlossen und kann nicht mehr geändert werden.</span><span class="grow"></span>${acts.join('')}</div>` + ausgestelltHinweis(b);
   }
   const links = [src && `aus ${ART[src.art]} <a href="#/beleg/${esc(src.id)}">${esc(src.nummer || 'Entwurf')}</a>`, ...kinder.map(x => `→ ${ART[x.art]} <a href="#/beleg/${esc(x.id)}">${esc(x.nummer || 'Entwurf')}</a>`)].filter(Boolean);
   return `<div class="bar"><a class="btn sm" href="#/belege/${b.art === 'storno' ? 'rechnung' : b.art}">← ${ARTPL[b.art === 'storno' ? 'rechnung' : b.art]}</a><span class="grow"></span>${links.length ? `<span class="small muted">${links.join(' · ')}</span>` : ''}</div>
@@ -76,11 +76,21 @@ function viewEditor(b) {
     ${versandHtml(b)}
     <div class="card grid ed-actions">
       <button class="btn" data-act="preview"><span class="lab-d">PDF-</span>Vorschau</button>
-      ${lock ? `<button class="btn pri" data-act="pdf"><span class="lab-d">PDF herunterladen${FS.ok ? ' / im Ordner speichern' : ''}</span><span class="lab-m">PDF</span></button><button class="btn" data-act="copy"><span class="lab-d">Als neuen Entwurf kopieren</span><span class="lab-m">Kopieren</span></button>`
+      ${lock ? `<button class="btn pri" data-act="pdf"><span class="lab-d">PDF herunterladen</span><span class="lab-m">PDF</span></button><button class="btn" data-act="copy"><span class="lab-d">Als neuen Entwurf kopieren</span><span class="lab-m">Kopieren</span></button>`
       : `<button class="btn pri" data-act="finalize"><span class="lab-d">Abschließen &amp; Nummer vergeben</span><span class="lab-m">Abschließen</span></button>
          <button class="btn danger" data-act="delete"><span class="lab-d">Entwurf löschen</span><span class="lab-m">Löschen</span></button>`}
     </div>
   </div></div>`;
+}
+// Ab 1.31.0 (M-A02): Herkunft des PDFs eines ausgestellten Belegs
+function ausgestelltHinweis(b) {
+  if (!b.nummer) return '';
+  if (b.pdfFehlt) return `<div class="banner warn" id="pdffehlt"><span><b>Kein Original-PDF gefunden</b> (geprüft am ${esc(dde(b.pdfFehlt))}) – weder im OneDrive-Ordner noch in Google Drive. Eine Rekonstruktion wird mit den <i>heutigen</i> Firmendaten erzeugt, eigens so benannt und ersetzt nie ein Original.</span><span class="grow"></span><button class="btn" data-act="pdf-rekon">Rekonstruktion erzeugen</button></div>`;
+  const A = b.ausgestellt;
+  if (!A) return `<p class="small muted" id="pdfherkunft" style="margin:6px 0 0">Ausgestellt vor Version 1.31 – maßgeblich ist das abgelegte Original-PDF.</p>`;
+  const sha = A.pdf && A.pdf.sha256;
+  return (summenGleich(b) ? '' : `<div class="banner err"><span>Die Summen stimmen nicht mehr mit dem ausgestellten Stand überein (ausgestellt: ${esc(eur(A.summen.brutto))}). Bitte prüfen – das ausgestellte PDF bleibt maßgeblich.</span></div>`)
+    + `<p class="small muted" id="pdfherkunft" style="margin:6px 0 0">Eingefroren am ${esc(new Date(A.zeit).toLocaleString('de-DE'))} (Version ${esc(A.app)})${sha ? ` · PDF-Prüfsumme <span class="mono" title="SHA-256 ${esc(sha)}">${esc(sha.slice(0, 16))}…</span>` : ''}</p>`;
 }
 function posRow(p, i, L, lock) {
   const ro = lock ? 'readonly' : '', dis = lock ? 'disabled' : '';
@@ -227,12 +237,13 @@ function viewSettings() {
   ${mailSettingsHtml()}
   <h2>Datensicherung</h2><div class="card bar" style="margin:0">
     <button class="btn" data-act="export">Sicherung exportieren (.json)</button>
+    <button class="btn" data-act="pdf-bestand" title="Sucht für jeden ausgestellten Beleg das Original-PDF in OneDrive und Google Drive und kennzeichnet fehlende">Ausgestellte PDFs prüfen</button>
     <label class="btn" style="margin:0;color:inherit;font-size:inherit">Sicherung importieren<input type="file" accept=".json,application/json" data-act="import" hidden></label>
     <span class="grow"></span>${INSTALL ? '<button class="btn gold" data-act="install">Als App installieren</button>' : ''}
   </div>
-  <details style="margin-top:16px"><summary class="small muted">Gefahrenbereich</summary><div class="card gefahr" style="margin-top:8px">
-    <p style="margin-top:0"><b>Alle Belege löschen und Nummern neu starten</b><br><span class="small muted">Löscht alle Angebote, Aufträge, Rechnungen, Stornos, Spenden und Zahlungen – auf allen verbundenen Geräten. Kunden, Artikel und Einstellungen bleiben. Die Nummern beginnen wieder bei 0001. Vorher wird automatisch eine Sicherung heruntergeladen.</span></p>
-    <button class="btn danger" data-act="reset-belege">Alle Belege löschen …</button></div></details>
+  ${testmodus() ? `<details style="margin-top:16px"><summary class="small muted">Gefahrenbereich (Testmodus)</summary><div class="card gefahr" style="margin-top:8px">
+    <p style="margin-top:0"><b>Alle Belege löschen und Nummern neu starten</b><br><span class="small muted">Nur im Testmodus und nur auf diesem nicht verbundenen Gerät. Löscht alle Angebote, Aufträge, Rechnungen, Stornos, Spenden und Zahlungen. Kunden, Artikel und Einstellungen bleiben. Die Nummern beginnen wieder bei 0001. Vorher wird automatisch eine Sicherung heruntergeladen.</span></p>
+    <button class="btn danger" data-act="reset-belege">Alle Belege löschen …</button></div></details>` : ''}
   <p class="small muted">KUHTIQ Operator ${APPVERSION} · Daten zuletzt gespeichert: ${DB.data.savedAt ? new Date(DB.data.savedAt).toLocaleString('de-DE') : '–'}</p>`;
 }
 
@@ -371,8 +382,10 @@ function mailForm(b) {
         const q = new URLSearchParams({ view: 'cm', fs: '1', to: fd.an.trim(), su: fd.betreff, body: fd.text });
         if (fd.cc.trim()) q.set('cc', fd.cc.trim());
         if (S().mail.absender) q.set('authuser', S().mail.absender);
+        const pg = b.nummer ? await ausgestelltesPdf(b) : { blob: await pdfBlob(b), name: pdfName(b) }; // ab 1.31.0: Original bzw. eingefrorenes PDF
+        if (pg.quelle === 'rekonstruktion' && !confirm(rekonFrage(b))) return;
         const w = window.open('https://mail.google.com/mail/?' + q.toString(), '_blank');
-        download(await pdfBlob(b), pdfName(b));
+        download(pg.blob, pg.name);
         (b.versand ||= []).push({ datum: new Date().toISOString(), an: fd.an.trim() + ' (über Gmail geöffnet)', betreff: fd.betreff });
         if (k && !k.email && fd.an.trim()) k.email = fd.an.trim();
         await save(); route(); toast(w ? 'Gmail ist geöffnet. Bitte das heruntergeladene PDF in die Mail ziehen und senden.' : 'Bitte Pop-ups für diese App erlauben, damit Gmail sich öffnen kann.', !w); return true;
@@ -381,11 +394,12 @@ function mailForm(b) {
       if (srvOk()) {
         toast('Wird gesendet …');
         try {
-          const blob = await pdfBlob(b);
+          const ps = b.nummer ? await ausgestelltesPdf(b) : { blob: await pdfBlob(b), name: pdfName(b) }, blob = ps.blob; // ab 1.31.0: Original bzw. eingefrorenes PDF
+          if (ps.quelle === 'rekonstruktion' && !confirm(rekonFrage(b))) return false;
           const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222">${esc(fd.text).replace(/\r?\n/g, '<br>')}</div>`;
-          const j = await srv('mail', { an: fd.an.trim(), cc: fd.cc.trim(), betreff: fd.betreff, text: fd.text, html, von: S().mail.von || '', signatur: sigGmail(), dateiname: pdfName(b), pdf: bytesB64(new Uint8Array(await blob.arrayBuffer())) });
+          const j = await srv('mail', { an: fd.an.trim(), cc: fd.cc.trim(), betreff: fd.betreff, text: fd.text, html, von: S().mail.von || '', signatur: sigGmail(), dateiname: ps.name, pdf: bytesB64(new Uint8Array(await blob.arrayBuffer())) });
           (b.versand ||= []).push({ datum: new Date().toISOString(), an: fd.an.trim(), betreff: fd.betreff });
-          if (FS.ok) { try { await writePath(pdfPfad(b), blob); } catch { } }
+          if (FS.ok && ps.quelle !== 'rekonstruktion') { try { if (!(await gibtsLokal(pdfPfad(b)))) await writePath(pdfPfad(b), blob); } catch { } } // nie ein vorhandenes Original überschreiben
           if (k && !k.email) k.email = fd.an.trim();
           await save(); closeModal(); route(); toast(`${ART[b.art]} ${b.nummer} wurde an ${fd.an.trim()} gesendet${sigGmail() && !j.signatur ? ' (ohne Signatur – Gmail API im Server-Projekt hinzufügen)' : ''}.`, sigGmail() && !j.signatur);
         } catch (e) { toast('Senden fehlgeschlagen: ' + e.message, true); }
@@ -398,7 +412,7 @@ function mailForm(b) {
         const sig = await gmailSignatur(token), ba = 'ka' + uid();
         const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222">${esc(fd.text).replace(/\r?\n/g, '<br>')}</div>` + (sig ? `<br><div>${sig}</div>` : '');
         const plain = fd.text + (sig ? '\n\n' + htmlZuText(sig) : '');
-        const pdf = new Uint8Array(await (await pdfBlob(b)).arrayBuffer()), fn = pdfName(b), bd = 'kq' + uid();
+        const pq = b.nummer ? await ausgestelltesPdf(b) : { blob: await pdfBlob(b), name: pdfName(b) }, pdf = new Uint8Array(await pq.blob.arrayBuffer()), fn = pq.name, bd = 'kq' + uid(); if (pq.quelle === 'rekonstruktion' && !confirm(rekonFrage(b))) return; // ab 1.31.0: Original bzw. eingefrorenes PDF
         const mime = [S().mail.von ? `From: ${S().mail.von}` : null, `To: ${fd.an.trim()}`, fd.cc.trim() ? `Cc: ${fd.cc.trim()}` : null, `Subject: ${mimeHdr(fd.betreff)}`, 'MIME-Version: 1.0', `Content-Type: multipart/mixed; boundary="${bd}"`, '',
           `--${bd}`, `Content-Type: multipart/alternative; boundary="${ba}"`, '',
           `--${ba}`, 'Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', wrap76(utf8B64(plain)),
@@ -409,7 +423,7 @@ function mailForm(b) {
         if (r.status === 401) GTOKEN = null;
         if (!r.ok) throw new Error(`Gmail meldet Fehler ${r.status}: ${(await r.json().catch(() => ({}))).error?.message || ''}`);
         (b.versand ||= []).push({ datum: new Date().toISOString(), an: fd.an.trim(), betreff: fd.betreff });
-        if (FS.ok) { try { await writePath(pdfPfad(b), new Blob([pdf], { type: 'application/pdf' })); b.pdfAbgelegt = FS.handle.name + ' › ' + pdfPfad(b).join(' › '); } catch { } }
+        if (FS.ok && pq.quelle !== 'rekonstruktion') { try { if (!(await gibtsLokal(pdfPfad(b)))) await writePath(pdfPfad(b), new Blob([pdf], { type: 'application/pdf' })); b.pdfAbgelegt = FS.handle.name + ' › ' + pdfPfad(b).join(' › '); } catch { } } // nie überschreiben
         if (k && !k.email) k.email = fd.an.trim();
         await save(); closeModal(); route(); toast(`${ART[b.art]} ${b.nummer} wurde an ${fd.an.trim()} gesendet.`);
       } catch (e) { toast('Senden fehlgeschlagen: ' + e.message, true); }

@@ -4,6 +4,9 @@
 let SRV = null;
 const SYNC = { state: 'aus', last: null, err: '', busy: null, timer: null };
 const srvOk = () => !!(SRV && SRV.url && SRV.key);
+// Testmodus (ab 1.31.0, M-A03): nur auf diesem Gerät (?testmodus=1 bzw. ?testmodus=0, nie im Abgleich) UND nur ohne Server-Verbindung.
+// Gefährliche Testfunktionen (Alle Belege löschen) gibt es nur hier – ein produktiv verbundenes Gerät kann sie nie auslösen.
+function testmodus() { let an = false; try { const q = new URLSearchParams(location.search).get('testmodus'); if (q === '1' || q === '0') localStorage.setItem('kuhtiq-testmodus', q); an = localStorage.getItem('kuhtiq-testmodus') === '1'; } catch (e) { } return an && !srvOk(); }
 const stripSaved = d => { const c = { ...d }; delete c.savedAt; return c; };
 const stj = o => JSON.stringify(o);
 function codeLesen(t) { t = String(t || '').trim(); const vl = t.match(/#verbinden=(.+)$/); if (vl) { try { t = decodeURIComponent(vl[1]).trim(); } catch { return null; } } const k = t.match(/^([A-Za-z0-9_-]{30,})\.([A-Za-z0-9]{20,})$/); if (k) return { url: 'https://script.google.com/macros/s/' + k[1] + '/exec', key: k[2] }; const m = t.match(/^(https:\/\/script\.google\.com\/[^\s#]+\/exec)#([A-Za-z0-9]{20,})$/); return m ? { url: m[1], key: m[2] } : null; }
@@ -52,6 +55,8 @@ function syncNow() {
         if (g.data) { DB.data = migrate(JSON.parse(g.data)); if (CUR) CUR = belegById(CUR.id) || CUR; route(); }
         SYNC.state = 'fehler'; SYNC.err = 'Gerätespeicher nicht lesbar – Server-Daten angezeigt, Änderungen werden nicht gespeichert. Bitte App neu öffnen.'; return false;
       }
+      // Ab 1.31.0 (M-A03): Ein im Testmodus geleertes Gerät gleicht nie wieder ab – seine Testdaten/Nummern dürfen nie in die echten Daten gelangen.
+      if (DB.data.testdaten) { SYNC.state = 'fehler'; SYNC.err = 'Auf diesem Gerät liegen Testdaten (Testmodus) – Abgleich gesperrt. Zum produktiven Arbeiten eine Sicherung importieren oder die App-Daten dieses Browsers löschen.'; return false; }
       let merged, loc, endVer;
       // Ab 1.29.2: Nichts geändert (hier und auf dem Server)? Dann nur die Versionsnummer fragen statt jede Minute alle Daten zu laden.
       const sv = await kvGet('syncVer');
@@ -104,8 +109,17 @@ async function srvPdf(b, blob) { await srv('pdf', { pfad: pdfPfad(b), b64: bytes
 async function pdfsNachDrive() {
   if (!srvOk()) return toast('Der Abgleich ist auf diesem Gerät noch nicht eingerichtet.', true);
   let n = 0; toast('PDFs werden in Google Drive abgelegt …');
-  for (const b of DB.data.belege.filter(x => x.nummer)) { try { if (!(await srv('gibts', { pfad: pdfPfad(b) })).ja) { await srvPdf(b, await pdfBlob(b)); n++; } } catch (e) { return toast('Fehler bei ' + pdfName(b) + ': ' + e.message, true); } }
-  toast(n ? n + ' PDF(s) in Google Drive › KUHTIQ Belege abgelegt.' : 'Alle PDFs liegen schon in Google Drive.');
+  // Ab 1.31.0 (M-A02): fehlende PDFs nur als Original (aus OneDrive) oder aus dem eingefrorenen Stand mit passendem SHA-256 – nie neu aus aktuellen Einstellungen
+  let fehlt = 0;
+  for (const b of DB.data.belege.filter(x => x.nummer)) {
+    try {
+      if ((await srv('gibts', { pfad: pdfPfad(b) })).ja) continue;
+      const p = await ausgestelltesPdf(b);
+      if (p.quelle === 'rekonstruktion') { fehlt++; continue; }
+      await srvPdf(b, p.blob); n++;
+    } catch (e) { return toast('Fehler bei ' + pdfName(b) + ': ' + e.message, true); }
+  }
+  toast((n ? n + ' PDF(s) in Google Drive › KUHTIQ Belege abgelegt.' : 'Alle vorhandenen PDFs liegen schon in Google Drive.') + (fehlt ? ' ' + fehlt + ' ältere Belege ohne Original – „Ausgestellte PDFs prüfen“ zeigt sie.' : ''));
 }
 async function srvVerbinden(code) {
   const c = codeLesen(code);
@@ -175,3 +189,19 @@ function syncSettingsHtml() {
 setInterval(() => { if (document.visibilityState === 'visible' && srvOk()) syncNow(); }, 60000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && srvOk()) syncNow(); });
 window.addEventListener('online', () => { if (srvOk()) syncNow(); });
+
+// Ab 1.31.0 (M-A02): Bestand prüfen – wo liegt das Original jedes ausgestellten Belegs? Fehlt es überall, wird der Beleg gekennzeichnet (b.pdfFehlt).
+// Neu erzeugt wird nichts; eine Rekonstruktion entsteht nur auf Knopfdruck im Beleg (eigener Dateiname, ersetzt nie ein Original).
+async function pdfBestandPruefen() {
+  const l = DB.data.belege.filter(x => x.nummer), erg = { geprueft: 0, onedrive: 0, drive: 0, fehlt: [], abweichend: [] };
+  for (const b of l) {
+    erg.geprueft++;
+    let lokal = false, drive = false;
+    if (FS.ok) { try { const f = await readPath(pdfPfad(b)); lokal = true; const sha = b.ausgestellt && b.ausgestellt.pdf && b.ausgestellt.pdf.sha256; if (sha && (await sha256Hex(new Uint8Array(await f.arrayBuffer()))) !== sha) erg.abweichend.push(b.nummer); } catch { } }
+    if (srvOk()) { try { drive = !!(await srv('gibts', { pfad: pdfPfad(b) })).ja; } catch { } }
+    if (lokal) erg.onedrive++; if (drive) erg.drive++;
+    if (!lokal && !drive && (FS.ok || srvOk())) { b.pdfFehlt = today(); erg.fehlt.push(b.nummer); } else if (lokal || drive) delete b.pdfFehlt;
+  }
+  await save();
+  return erg;
+}

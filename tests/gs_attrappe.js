@@ -31,7 +31,7 @@
   }
   function thread(id) {
     const t = ST.threads[id] || (ST.threads[id] = { labels: new Set(), archiviert: false, gelesen: false, gelesenMsg: new Set() });
-    return { getId: () => id, addLabel: l => t.labels.add(l.name), removeLabel: l => t.labels.delete(l.name), moveToArchive: () => { t.archiviert = true; }, moveToInbox: () => { t.archiviert = false; }, markRead: () => { t.gelesen = true; }, getLabels: () => [...t.labels].map(lbl), isInInbox: () => !t.archiviert, getMessages: () => (ST.threadMsgs[id] || []).map(nachricht) };
+    return { getId: () => id, addLabel: l => t.labels.add(l.name), removeLabel: l => t.labels.delete(l.name), moveToArchive: () => { t.archiviert = true; }, moveToInbox: () => { t.archiviert = false; }, markRead: () => { t.gelesen = true; }, getLabels: () => [...t.labels].map(lbl), isInInbox: () => !t.archiviert, getMessages: () => { if (ST.abbruchThread === id) throw new Error('harter Abbruch (Test)'); return (ST.threadMsgs[id] || []).map(nachricht); } };
   }
   // Test-Mail: { id, datum, von, an, cc, betreff, text, anhaenge: [{ typ, name, groesse, inhalt }] }
   function nachricht(n) {
@@ -44,9 +44,9 @@
   const google = {
     DriveApp: { getRootFolder: () => ordner(''), getFileById: datei },
     Drive: { Files: { create: () => { throw new Error('keine Texterkennung im Test'); } } },
-    GmailApp: { getMessageById: m => ({ getThread: () => thread(ST.msgThread[m] || 't-' + m), markRead: () => { thread(ST.msgThread[m] || 't-' + m); ST.threads[ST.msgThread[m] || 't-' + m].gelesenMsg.add(m); }, getSubject: () => '', getPlainBody: () => '' }), getUserLabelByName: n => ST.labels.has(n) ? lbl(n) : null, createLabel: n => { ST.labels.add(n); return lbl(n); }, search: (q, s, n) => { ST.suchen.push(q); return ST.suche.slice(s || 0, (s || 0) + (n || 500)).map(thread); }, getAliases: () => ST.aliases.slice(), sendEmail: (an, betreff, text, o) => { ST.mails.push({ an, betreff, text, o: o || {} }); } },
+    GmailApp: { getMessageById: m => ({ getThread: () => thread(ST.msgThread[m] || 't-' + m), markRead: () => { thread(ST.msgThread[m] || 't-' + m); ST.threads[ST.msgThread[m] || 't-' + m].gelesenMsg.add(m); }, getSubject: () => '', getPlainBody: () => '' }), getUserLabelByName: n => ST.labels.has(n) ? lbl(n) : null, createLabel: n => { ST.labels.add(n); return lbl(n); }, search: (q, s, n) => { ST.suchen.push(q); return ST.suche.slice(s || 0, (s || 0) + (n || 500)).map(thread); }, getAliases: () => ST.aliases.slice(), sendEmail: (an, betreff, text, o) => { if (ST.beiMail) ST.beiMail(ST.mails.length); ST.mails.push({ an, betreff, text, o: o || {} }); } },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in ST.props ? ST.props[k] : null), setProperty: (k, v) => { ST.props[k] = String(v); }, getProperties: () => ({ ...ST.props }) }) },
-    LockService: { getScriptLock: () => ({ waitLock: () => { }, tryLock: () => true, releaseLock: () => { } }) },
+    LockService: { getScriptLock: () => ({ waitLock: () => { }, tryLock: () => { ST.sperreVersuche = (ST.sperreVersuche || 0) + 1; return !ST.sperreBelegt; }, releaseLock: () => { } }) }, // ST.sperreBelegt = true: ein anderer Lauf hält die Sperre (Paket A)
     CacheService: { getScriptCache: () => ({ get: k => (k in ST.cache ? ST.cache[k] : null), put: (k, v) => { ST.cache[k] = String(v); } }) },
     Session: { getEffectiveUser: () => ({ getEmail: () => 'test@example.org' }) },
     ScriptApp: { getProjectTriggers: () => [{ getHandlerFunction: () => 'sammeln' }, { getHandlerFunction: () => 'taeglich' }] },
@@ -61,7 +61,7 @@
   const namen = Object.keys(google);
   let CODE = '';
   // Testanteile: OCR-Text kommt aus ST.pdfText (statt Google-Texterkennung)
-  const ZUSATZ = '\nfunction pdfText(id) { return (__ST.pdfText[id] || ""); }\nreturn { doPost: doPost, gmailNachholen: gmailNachholen, sammelnIntern: sammelnIntern, privatAufraeumen: privatAufraeumen, freitagsRoutine: freitagsRoutine };';
+  const ZUSATZ = '\nfunction pdfText(id) { return (__ST.pdfText[id] || ""); }\nfunction laufzeit() { return __ST.laufzeit ? __ST.laufzeit() : 0; }\nreturn { doPost: doPost, gmailNachholen: gmailNachholen, sammelnIntern: sammelnIntern, privatAufraeumen: privatAufraeumen, freitagsRoutine: freitagsRoutine };';
   const laden = () => new Function(...namen, '__ST', CODE + ZUSATZ)(...namen.map(n => google[n]), ST);
   function aufruf(body) {
     const s = laden();

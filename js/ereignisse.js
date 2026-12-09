@@ -120,7 +120,7 @@ document.addEventListener('click', async e => {
       }
       case 'preview': return preview(CUR);
       case 'finalize': return finalize(CUR);
-      case 'pdf': { const blob = await pdfBlob(CUR); const ok = await storePdf(CUR, blob); download(blob, pdfName(CUR)); if (ok) toast('PDF im OneDrive-Ordner gespeichert'); return; }
+      case 'pdf': { if (CUR.nummer) { const p = await ausgestelltesPdf(CUR); download(p.blob, p.name); if (p.quelle === 'rekonstruktion') toast('Hinweis: kein Original-PDF gefunden – heruntergeladen wurde eine Rekonstruktion mit den heutigen Einstellungen.', true); return; } const blob = await pdfBlob(CUR); const ok = await storePdf(CUR, blob); download(blob, pdfName(CUR)); if (ok) toast('PDF im OneDrive-Ordner gespeichert'); return; }
       case 'delete': { if (!confirm('Diesen Entwurf löschen?')) return; DB.data.belege = DB.data.belege.filter(b => b !== CUR); const art = CUR.art; CUR = null; await save(); location.hash = '#/belege/' + art; return; }
       case 'convert': { const to = btn.dataset.to; const nb = newBeleg(to, CUR); if (CUR.art === 'angebot' && CUR.status === 'offen') CUR.status = 'angenommen'; if (CUR.art === 'auftrag' && to === 'rechnung') CUR.status = 'abgerechnet'; await save(); location.hash = '#/beleg/' + nb.id; toast(`${ART[to]} als Entwurf angelegt – bitte prüfen und abschließen.`); return; }
       case 'copy': { const nb = newBeleg(CUR.art === 'storno' ? 'rechnung' : CUR.art); Object.assign(nb, { kundeId: CUR.kundeId, positionen: structuredClone(CUR.positionen), gesamtrabatt: CUR.gesamtrabatt, hinweise: CUR.hinweise, zahlung: CUR.zahlung, einleitung: CUR.einleitung }); await save(); location.hash = '#/beleg/' + nb.id; return; }
@@ -134,16 +134,32 @@ document.addEventListener('click', async e => {
       case 'vorlage-new': return vorlageForm(null);
       case 'vorlage-edit': return vorlageForm(S().mail.vorlagen.find(v => v.id === btn.dataset.id));
       case 'reset-belege': {
+        if (!testmodus()) return toast('Löschen ist nur im Testmodus auf einem nicht verbundenen Gerät möglich – nichts gelöscht.', true);
         const n = DB.data.belege.length;
         if (prompt(`Wirklich alle ${n} Belege auf allen Geräten löschen und die Nummern neu starten?\n\nZum Bestätigen bitte LÖSCHEN eintippen:`) !== 'LÖSCHEN') return toast('Abgebrochen – nichts gelöscht.');
         download(new Blob([JSON.stringify(DB.data, null, 1)], { type: 'application/json' }), `kuhtiq-sicherung-vor-loeschen-${today()}.json`);
         const y = new Date().getFullYear();
         DB.data.belege = [];
         for (const z of Object.values(S().nummern.zaehler)) { z.jahr = y; z.naechste = 1; }
-        DB.data.epoche = num(DB.data.epoche) + 1;
+        DB.data.testdaten = true; // nie mehr abgleichen (abgleich.js); keine neue Epoche mehr – die hätte beim späteren Verbinden alle Geräte geleert
         await save(); route();
-        if (srvOk()) { const ok = await syncNow(); return toast(ok ? `${n} Belege gelöscht – auch auf den anderen Geräten. Nummern starten wieder bei 0001.` : 'Lokal gelöscht, Abgleich aber fehlgeschlagen: ' + SYNC.err, !ok); }
         return toast(`${n} Belege gelöscht. Nummern starten wieder bei 0001.`);
+      }
+      case 'pdf-bestand': {
+        if (!FS.ok && !srvOk()) return toast('Weder OneDrive-Ordner noch Abgleich verbunden – nichts zu prüfen.', true);
+        toast('Ausgestellte PDFs werden geprüft …');
+        const e = await pdfBestandPruefen(); route();
+        return toast(`${e.geprueft} Belege geprüft: ${e.onedrive} im OneDrive-Ordner, ${e.drive} in Google Drive.` + (e.fehlt.length ? ` Ohne Original: ${e.fehlt.join(', ')} (im Beleg gekennzeichnet).` : ' Keiner ohne Original.') + (e.abweichend.length ? ` ACHTUNG – Prüfsumme weicht ab: ${e.abweichend.join(', ')}.` : ''), !!(e.fehlt.length || e.abweichend.length));
+      }
+      case 'pdf-rekon': {
+        const b = CUR; if (!b || !b.nummer) return;
+        if (!confirm(`Für ${b.nummer} eine Rekonstruktion mit den heutigen Firmendaten erzeugen?\n\nSie wird als eigene Datei „… (Rekonstruktion ${dde(today())}).pdf“ abgelegt und ersetzt kein Original.`)) return;
+        const blob = await pdfBlob(b), by = new Uint8Array(await blob.arrayBuffer()), name = pdfName(b).replace(/\.pdf$/, ` (Rekonstruktion ${today()}).pdf`), pfad = [...pdfPfad(b).slice(0, 2), name], wo = [];
+        if (FS.ok) { try { if (!(await gibtsLokal(pfad))) await writePath(pfad, blob); wo.push('OneDrive'); } catch { } }
+        if (srvOk()) { try { await srv('pdf', { pfad, b64: bytesB64(by) }); wo.push('Google Drive'); } catch { } }
+        (b.rekonstruktionen ||= []).push({ datum: new Date().toISOString(), name, sha256: await sha256Hex(by), abgelegt: wo.join(' und ') || 'nur heruntergeladen' });
+        await save(); download(blob, name); route();
+        return toast(`Rekonstruktion ${name} erzeugt` + (wo.length ? ' und in ' + wo.join(' und ') + ' abgelegt.' : ' (nur heruntergeladen).'));
       }
       case 'export': { download(new Blob([JSON.stringify(DB.data, null, 1)], { type: 'application/json' }), `kuhtiq-sicherung-${today()}.json`); return; }
       case 'install': { if (INSTALL) { INSTALL.prompt(); INSTALL = null; } return; }
@@ -152,8 +168,9 @@ document.addEventListener('click', async e => {
 });
 
 async function preview(b) {
-  const url = URL.createObjectURL(await pdfBlob(b));
-  modal(`<div class="bar" style="margin-bottom:10px"><h2 style="margin:0">Vorschau ${esc(b.nummer || '(Entwurf)')}</h2><span class="grow"></span><button class="btn" data-m="close">Schließen</button></div><iframe src="${url}"></iframe>`, null, true);
+  const p = b.nummer ? await ausgestelltesPdf(b) : { blob: await pdfBlob(b) }; // ab 1.31.0: ausgestellte Belege zeigen das Original
+  const url = URL.createObjectURL(p.blob);
+  modal(`<div class="bar" style="margin-bottom:10px"><h2 style="margin:0">Vorschau ${esc(b.nummer || '(Entwurf)')}${p.quelle === 'rekonstruktion' ? ' <span class="small muted">(Rekonstruktion – kein Original gefunden)</span>' : ''}</h2><span class="grow"></span><button class="btn" data-m="close">Schließen</button></div><iframe src="${url}"></iframe>`, null, true);
 }
 async function finalize(b) {
   const probs = [];
@@ -172,13 +189,22 @@ async function finalize(b) {
   if (b.art === 'rechnung' && !b.leistungsdatum) b.leistungsdatum = b.datum;
   assignNumber(b);
   b.status = 'offen'; b.abgeschlossen = new Date().toISOString();
+  einfrieren(b); // ab 1.31.0 (M-A02)
   await save();
   await nummerSofortAbgleichen(); b = belegById(b.id) || b; if (CUR && CUR.id === b.id) CUR = b;
   const blob = await pdfBlob(b);
+  await pdfFesthalten(b, blob);
   const ok = await storePdf(b, blob);
   if (!ok) download(blob, pdfName(b));
   route(); toast(`${ART[b.art]} ${b.nummer} abgeschlossen${ok ? ' – PDF liegt in ' + b.pdfAbgelegt : ' – PDF wurde nur heruntergeladen'}.`);
   preview(b);
+}
+// Ab 1.31.0 (M-A02): Prüfsumme des ausgestellten PDFs festhalten (einmalig – ein vorhandener Wert wird nie ersetzt)
+async function pdfFesthalten(b, blob) {
+  if (!b.ausgestellt || (b.ausgestellt.pdf && b.ausgestellt.pdf.sha256)) return;
+  const by = new Uint8Array(await blob.arrayBuffer());
+  b.ausgestellt.pdf = { sha256: await sha256Hex(by), bytes: by.length, name: pdfName(b), erzeugt: new Date().toISOString() };
+  await save();
 }
 async function storno(b) {
   if (!confirm(`Rechnung ${b.nummer} stornieren?\n\nEs wird eine Stornorechnung mit negativen Beträgen erstellt. Die Original-Rechnung bleibt erhalten.`)) return;
@@ -188,10 +214,11 @@ async function storno(b) {
   let s = newBeleg('storno');
   Object.assign(s, { kundeId: b.kundeId, adresse: b.adresse, positionen: b.positionen.map(p => ({ ...p, menge: -num(p.menge) })), gesamtrabatt: b.gesamtrabatt, vorgang: b.vorgang, vorgangRechnung: b.nummer, bezugId: b.id, leistungsdatum: b.leistungsdatum || b.datum, steuerhinweis: b.steuerhinweis, bezug: `Storno zur Rechnung ${b.nummer} vom ${dde(b.datum)}`, hinweise: 'Der Betrag wird verrechnet bzw. erstattet.' });
   assignNumber(s); s.status = 'offen'; s.abgeschlossen = new Date().toISOString();
+  einfrieren(s); // ab 1.31.0 (M-A02)
   b.status = 'storniert';
   await save();
   await nummerSofortAbgleichen(); const sid = s.id; s = belegById(sid) || s;
-  const blob = await pdfBlob(s); if (!(await storePdf(s, blob))) download(blob, pdfName(s));
+  const blob = await pdfBlob(s); await pdfFesthalten(s, blob); if (!(await storePdf(s, blob))) download(blob, pdfName(s));
   location.hash = '#/beleg/' + s.id; toast(`Stornorechnung ${s.nummer} erstellt.`);
 }
 async function importFile(file) {

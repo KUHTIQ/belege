@@ -24,7 +24,8 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   if (!gelesen) toast('Die Daten auf diesem Gerät konnten gerade nicht gelesen werden. Bitte die App schließen und neu öffnen – es wird nichts überschrieben.', true);
   DB.leseFehler = !gelesen;
   let srvGelesen = false;
-  try { SRV = (await kvGet('server')) || null; srvGelesen = true; } catch { }
+  // Ab 1.31.0 (M-A01): eine schon gesetzte Verbindung wird nie durch „keine“ ersetzt (Start-Wettlauf).
+  try { SRV = (await kvGet('server')) || SRV || null; srvGelesen = true; } catch { }
   const spiegel = srvSpiegelLesen();
   if (!SRV && spiegel) { SRV = spiegel; if (srvGelesen) { try { await kvSet('server', spiegel); } catch { } } KV_DIAG.ausSpiegel = true; }
   else if (SRV) srvSpiegeln(SRV);

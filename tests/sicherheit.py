@@ -13,7 +13,7 @@ Server-Teile laufen mit dem ECHTEN server/server.gs (tests/gs_attrappe.js bildet
 """
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from regression import server_starten, FEHLER
+from regression import server_starten, FEHLER, warten
 from playwright.sync_api import sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -61,7 +61,7 @@ def main(einzeln=True):
         fehler = []
         page.on('pageerror', lambda e: fehler.append(str(e)))
         page.goto(base + 'index.html')
-        page.wait_for_function('typeof DB !== "undefined" && DB.data')
+        warten(page, 'typeof DB !== "undefined" && !!DB.data')  # ohne eval: CSP der App (M-A01)
         idx = open(os.path.join(ROOT, 'index.html'), encoding='utf-8').read()
         ok('http-equiv="Content-Security-Policy"' in idx and "object-src 'none'" in idx and "base-uri 'none'" in idx, 'CSP-Meta-Tag vorhanden')
         ok('<script>' not in idx, 'kein Inline-Script in index.html')
@@ -322,7 +322,7 @@ def main(einzeln=True):
         d2 = []
         p2.on('dialog', lambda d: (d2.append(d.message), d.dismiss()))
         p2.goto(base + 'index.html')
-        p2.wait_for_function('typeof DB !== "undefined" && DB.data')
+        warten(p2, 'typeof DB !== "undefined" && !!DB.data')  # ohne eval: CSP der App (M-A01)
         p2.evaluate('''async () => { await kvSet('server', { url: 'https://script.google.com/macros/s/' + 'A'.repeat(40) + '/exec', key: 'a'.repeat(24) }); }''')
         p2.goto('about:blank')
         p2.goto(base + 'index.html#verbinden=' + 'B' * 40 + '.' + 'b' * 24)

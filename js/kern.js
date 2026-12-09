@@ -1,7 +1,7 @@
 /* KUHTIQ Operator – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 /* KUHTIQ Operator – Kern: Hilfen, Datenmodell, Speicher, Rechnen, Kunden, Nummern, Belege, Router, Modal, Combo-Suche. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
-const APPVERSION = '1.30.2';
+const APPVERSION = '1.31.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -174,8 +174,18 @@ async function folderConnect(pickNew) {
 async function pdfAlle(leise) {
   if (!FS.ok) { if (!leise) await pdfsNachDrive(); return 0; }
   let n = 0;
-  for (const b of DB.data.belege.filter(x => x.nummer)) { try { await writePath(pdfPfad(b), await pdfBlob(b)); b.pdfAbgelegt = FS.handle.name + ' › ' + pdfPfad(b).join(' › '); n++; } catch (e) { if (!leise) toast('Fehler bei ' + pdfName(b) + ': ' + e.message, true); } }
-  await save(); if (!leise || n) toast(n + ' PDF(s) im Ordner „' + FS.handle.name + '“ abgelegt (sortiert nach Belegart › Jahr).');
+  // Ab 1.31.0 (M-A02): nur FEHLENDE PDFs ablegen, nie vorhandene überschreiben. Neu erzeugt wird nur aus dem eingefrorenen Stand und nur,
+  // wenn das Ergebnis Byte für Byte dem Original entspricht (SHA-256). Ältere Belege ohne eingefrorenen Stand werden nicht neu erzeugt, sondern gekennzeichnet.
+  let fehlt = 0;
+  for (const b of DB.data.belege.filter(x => x.nummer)) {
+    try {
+      if (await gibtsLokal(pdfPfad(b))) continue;
+      const sha = b.ausgestellt && b.ausgestellt.pdf && b.ausgestellt.pdf.sha256;
+      if (sha) { const blob = await pdfBlob(b); if ((await sha256Hex(new Uint8Array(await blob.arrayBuffer()))) === sha) { await writePath(pdfPfad(b), blob); b.pdfAbgelegt = FS.handle.name + ' › ' + pdfPfad(b).join(' › '); n++; continue; } }
+      fehlt++;
+    } catch (e) { if (!leise) toast('Fehler bei ' + pdfName(b) + ': ' + e.message, true); }
+  }
+  await save(); if (!leise || n) toast(n + ' fehlende PDF(s) im Ordner „' + FS.handle.name + '“ abgelegt.' + (fehlt ? ' ' + fehlt + ' ältere Belege haben dort kein PDF – „Ausgestellte PDFs prüfen“ in den Einstellungen zeigt sie.' : ''));
   if (!leise && srvOk()) await pdfsNachDrive();
   return n;
 }
@@ -274,15 +284,49 @@ function newBeleg(art, src) {
   DB.data.belege.push(b); return b;
 }
 const belegById = id => DB.data.belege.find(b => b.id === id);
-const ctx = () => ({ settings: S(), calc, num, addressLines, shortNr, kunde: b => kundeById(b.kundeId), zahlungText, zeigeBank });
-
-async function pdfBlob(b) { const doc = await KPDF.build(b, ctx()); return doc.output('blob'); }
+// Ab 1.31.0 (M-A02): Ausgestellte Belege tragen einen eingefrorenen Stand (b.ausgestellt) – Firma, Bank, Texte, Kunde, Summen, Version.
+// Das PDF wird daraus erzeugt, nie aus den aktuellen Einstellungen. Ältere Belege (ohne b.ausgestellt) gelten als „vor 1.31 ausgestellt“.
+const ctx = b => {
+  const A = b && b.ausgestellt, basis = { settings: S(), calc, num, addressLines, shortNr, kunde: x => kundeById(x.kundeId), zahlungText, zeigeBank };
+  return A ? Object.assign(basis, { settings: Object.assign({}, S(), { firma: A.firma, texte: A.texte }), kunde: () => A.kunde }) : basis;
+};
+function einfrieren(b) {
+  const c = calc(b), k = kundeById(b.kundeId) || {};
+  b.ausgestellt = { schema: 1, zeit: b.abgeschlossen, app: APPVERSION, firma: structuredClone(S().firma), texte: structuredClone(S().texte), kunde: { id: k.id || '', kundennr: k.kundennr || '', name: kundeName(k) }, summen: { netto: c.netto, steuer: c.steuer, brutto: c.brutto, gruppen: c.groups.map(g => ({ satz: g.rate, netto: g.net, steuer: g.tax })) } };
+}
+async function sha256Hex(bytes) { return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).map(x => x.toString(16).padStart(2, '0')).join(''); }
+async function pdfBlob(b) {
+  const doc = await KPDF.build(b, ctx(b));
+  // Ausgestellte Belege: Erstellungsdatum und Datei-Kennung fest → dasselbe PDF entsteht jedes Mal Byte für Byte gleich (prüfbar per SHA-256)
+  if (b.nummer) { doc.setCreationDate(new Date(b.abgeschlossen || (b.datum + 'T12:00:00'))); doc.setFileId((await sha256Hex(new TextEncoder().encode('kuhtiq-beleg:' + b.id))).slice(0, 32).toUpperCase()); }
+  return doc.output('blob');
+}
+const summenGleich = b => { const A = b.ausgestellt; if (!A || !A.summen) return true; const c = calc(b); return c.netto === A.summen.netto && c.steuer === A.summen.steuer && c.brutto === A.summen.brutto; };
+async function readPath(parts) {
+  let d = FS.handle;
+  for (const p of parts.slice(0, -1)) d = await d.getDirectoryHandle(p);
+  return (await d.getFileHandle(parts[parts.length - 1])).getFile();
+}
+async function gibtsLokal(parts) { try { await readPath(parts); return true; } catch { return false; } }
+// Das maßgebliche PDF eines ausgestellten Belegs: Original aus OneDrive, sonst aus dem eingefrorenen Stand neu (nur wenn der SHA-256 passt).
+// Ältere Belege ohne Original → Rekonstruktion (deutlich so benannt). Rückgabe { blob, quelle: 'original'|'eingefroren'|'rekonstruktion', name }.
+async function ausgestelltesPdf(b) {
+  const A = b.ausgestellt, sha = A && A.pdf && A.pdf.sha256;
+  if (FS.ok) { try { const f = await readPath(pdfPfad(b)); const by = new Uint8Array(await f.arrayBuffer()); if (!sha || (await sha256Hex(by)) === sha) return { blob: new Blob([by], { type: 'application/pdf' }), quelle: 'original', name: pdfName(b) }; } catch { } }
+  if (A) {
+    const blob = await pdfBlob(b), h = await sha256Hex(new Uint8Array(await blob.arrayBuffer()));
+    if (!sha || h === sha) return { blob, quelle: 'eingefroren', name: pdfName(b) };
+  }
+  return { blob: await pdfBlob(b), quelle: 'rekonstruktion', name: pdfName(b).replace(/\.pdf$/, ` (Rekonstruktion ${today()}).pdf`) };
+}
+const rekonFrage = b => `Für ${b.nummer} wurde kein Original-PDF gefunden.\n\nVerschickt würde eine Rekonstruktion mit den HEUTIGEN Firmendaten (Dateiname „… (Rekonstruktion …).pdf“). Sie kann vom ursprünglich ausgestellten Beleg abweichen.\n\nTrotzdem so verschicken?`;
 function pdfName(b) { return `${ART[b.art]} ${(b.nummer || 'Entwurf').replace(/[\\/:*?"<>|]/g, '-')}.pdf`; }
 function pdfPfad(b) { return [b.art === 'storno' ? 'Stornorechnungen' : ARTPL[b.art], b.datum.slice(0, 4), pdfName(b)]; }
 async function storePdf(b, blob) {
   if (!FS.ok && FS.handle) { try { FS.ok = (await FS.handle.requestPermission({ mode: 'readwrite' })) === 'granted'; } catch { FS.ok = false; } if (FS.ok) { try { await folderSync(); } catch { } renderStorage(); } }
   const wo = [];
-  if (FS.ok) { try { await writePath(pdfPfad(b), blob); wo.push(FS.handle.name + ' › ' + pdfPfad(b).join(' › ')); } catch (e) { toast('PDF konnte nicht im OneDrive-Ordner gespeichert werden: ' + e.message, true); } }
+  // Ab 1.31.0 (M-A02): ausgestellte PDFs werden nur einmal geschrieben – ein vorhandenes Original wird nie überschrieben
+  if (FS.ok) { try { if (!(b.nummer && await gibtsLokal(pdfPfad(b)))) await writePath(pdfPfad(b), blob); wo.push(FS.handle.name + ' › ' + pdfPfad(b).join(' › ')); } catch (e) { toast('PDF konnte nicht im OneDrive-Ordner gespeichert werden: ' + e.message, true); } }
   if (srvOk()) { try { wo.push(await srvPdf(b, blob)); } catch (e) { toast('PDF konnte nicht in Google Drive gespeichert werden: ' + e.message, true); } }
   if (!wo.length) { toast('Achtung: Das PDF wurde weder in OneDrive noch in Google Drive abgelegt, nur heruntergeladen.', true); return false; }
   b.pdfAbgelegt = wo.join(' und '); await kvSet('data', DB.data); return true;

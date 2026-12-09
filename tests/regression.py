@@ -86,8 +86,11 @@ def geraet(browser, base, fake, name):
     page.route('https://accounts.google.com/**', lambda r: r.abort())
     page.route('https://script.google.com/**', fake.antwort)
     page.goto(base + 'index.html')
-    warten(page, 'typeof DB !== "undefined" && !!DB.data && !!document.querySelector("main, #main, .shell")')
+    # Erst warten, bis der App-Start die gespeicherte Verbindung gelesen hat (KV_DIAG.start) – sonst überschreibt
+    # start.js die hier gesetzte Testverbindung mit „keine“ (Start-Wettlauf, 6/30 Fehlläufe am 08.12.; M-A01).
+    warten(page, 'typeof DB !== "undefined" && !!DB.data && !!KV_DIAG.start && !!document.querySelector("main, #main, .shell")')
     page.evaluate('''async () => { SRV = { url: %s, key: 'testschluessel' }; await kvSet('server', SRV); }''' % json.dumps(FakeServer.URL))
+    warten(page, 'typeof srvOk === "function" && srvOk() && SRV.url === %s' % json.dumps(FakeServer.URL), 5000)
     page.geraet = name
     return ctx, page
 
@@ -102,6 +105,29 @@ RECHNUNG_ANLEGEN = '''async (text) => {
   await finalize(b);
   return belegById(b.id).nummer;
 }'''
+
+
+NUMMERN = 'DB.data.belege.filter(b => b.nummer).map(b => b.id + "|" + b.nummer)'
+
+
+def abgleich_nummern(pc, handy, ok):
+    """Abschnitt 5: beide Geräte verbunden, je eine Rechnung, danach prüfen: jede Nummer gehört genau einem Beleg –
+    über ALLE Nummern beider Geräte (vorher nur die zwei neuen verglichen; M-A01)."""
+    ok(pc.evaluate('srvOk()') and handy.evaluate('srvOk()'), 'beide Testgeräte mit dem Server verbunden')
+    nh = handy.evaluate(RECHNUNG_ANLEGEN, 'Testartikel Handy')
+    np = pc.evaluate(RECHNUNG_ANLEGEN, 'Testartikel PC')
+    ok(nh and np and nh != np, f'keine doppelte Nummer (Handy {nh}, PC {np})')
+    pc.evaluate('syncNow()'); handy.evaluate('syncNow()'); pc.evaluate('syncNow()')
+    a, b = pc.evaluate(NUMMERN), handy.evaluate(NUMMERN)
+    je_nr = {}
+    for x in a + b:
+        i, nr = x.split('|', 1)
+        je_nr.setdefault(nr, set()).add(i)
+    doppelt = {nr: ids for nr, ids in je_nr.items() if len(ids) > 1}
+    ok(not doppelt, f'jede Nummer genau ein Beleg (beide Geräte, {len(je_nr)} Nummern) ' + (str(doppelt) if doppelt else ''))
+    ok(sorted(a) == sorted(b), 'beide Geräte haben denselben Stand')
+    ok(nh in je_nr and np in je_nr, 'beide neuen Nummern auf beiden Geräten')
+    return not doppelt and sorted(a) == sorted(b)
 
 
 def main():
@@ -156,13 +182,7 @@ def main():
         r = handy.evaluate('syncNow().then(r => [r, SYNC.err])')
         ok(r[0], 'Handy gleicht ab ' + r[1])
         ok(handy.evaluate('(nr) => !!DB.data.belege.find(x => x.nummer === nr)', n1), 'Handy sieht Rechnung vom PC')
-        nh = handy.evaluate(RECHNUNG_ANLEGEN, 'Testartikel Handy')
-        np = pc.evaluate(RECHNUNG_ANLEGEN, 'Testartikel PC')
-        alle = pc.evaluate('syncNow().then(() => DB.data.belege.filter(b => b.nummer).map(b => b.nummer))')
-        ok(nh != np, f'keine doppelte Nummer (Handy {nh}, PC {np})')
-        ok(len(alle) == len(set(alle)), f'alle Nummern eindeutig: {sorted(alle)}')
-        handy.evaluate('syncNow()')
-        ok(sorted(handy.evaluate('DB.data.belege.filter(b => b.nummer).map(b => b.nummer)')) == sorted(alle), 'beide Geräte haben denselben Stand')
+        abgleich_nummern(pc, handy, ok)
         ok(not pc.errors and not handy.errors, 'keine Skriptfehler ' + '; '.join(pc.errors + handy.errors))
 
         print('6. Alle Reiter öffnen')
@@ -215,6 +235,9 @@ def main():
     print('15. OneDrive-Ablage (tests/onedrive.py: einzelner Fehler stoppt nicht alles, Hinweis + Knopf, nach Verbinden sofort)')
     import onedrive
     FEHLER.extend(onedrive.main())
+    print('16. Paket A (tests/paket_a.py: eingefrorene Belege + PDF-Prüfsumme, Löschen nur im Testmodus, Zeitwächter, DATEV-Sperre)')
+    import paket_a
+    FEHLER.extend(paket_a.main())
     print()
     if FEHLER:
         print(f'{len(FEHLER)} Fehler.')

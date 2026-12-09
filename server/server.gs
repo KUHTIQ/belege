@@ -33,7 +33,7 @@ const IGNORIEREN_STD = ['ionos'];
 const FEHLERDATEI = 'Fehlerprotokoll.txt';
 const MAILPROTOKOLL = 'Mailprotokoll.txt';
 const SICHERUNGEN = 'Sicherungen Server';
-const VERSION = 22;
+const VERSION = 23;
 const MAIL_TAGESLIMIT = 30;         // Versand von Rechnungen/Angeboten an Kunden je Tag
 const DATEV_TAGESLIMIT = 150;       // Versand an DATEV Upload Mail je Tag
 const DATEV_ABSENDER = 'operator@' + DOMAIN; // ab v17 (vorher vertrieb@); Kundenbelege gehen weiter von vertrieb@
@@ -42,6 +42,12 @@ const SYSTEM_NAME = 'KUHTIQ Operator';
 const DATEV_DOMAIN = /^uploadmail\.datev\.de$/i; // ab v18: Empfangsadressen nur DATEV Upload Mail (vorher alles bei datev.de)
 const DATEV_MAX_BYTES = 20 * 1024 * 1024; // größere Dateien von Hand hochladen
 const AUSGANG_ORDNER = ['Angebote', 'Aufträge', 'Rechnungen', 'Sachspenden', 'Stornorechnungen'];
+// Ab v23 (M-A06): Zeitwächter. Google bricht jeden Lauf nach 6 Min. hart ab – vorher sauber aufhören und Zwischenstände speichern.
+const LAUF_T0 = Date.now();          // Start dieses Laufs (globaler Code läuft bei jedem Aufruf neu)
+const ZEITGRENZE_MS = 240000;        // ab 4 Min. keine neue Arbeit mehr beginnen (Rest im nächsten Lauf)
+const ZWISCHEN_ALLE = 5;             // Einsammeln: Register nach je 5 neuen Belegen zwischenspeichern
+function laufzeit() { return Date.now() - LAUF_T0; }
+function zeitKnapp() { return laufzeit() > ZEITGRENZE_MS; }
 
 // Einmalig ausführen (oben „Ausführen“): richtet das automatische Einsammeln alle 15 Minuten ein.
 function einrichten() { triggerPruefen(); sammelnIntern(true); analyseNachholen(30); taeglich(); }
@@ -86,7 +92,8 @@ function doPost(e) {
       schreiben(r.pfad, Utilities.newBlob(r.text, 'application/json', name(r.pfad)), r.text);
       return aus({ ok: true, ver: ver(r.pfad, true) });
     }
-    if (r.cmd === 'pdf') { pfadPruefen(r.pfad, 'pdf'); pdfPruefen(r.b64); schreiben(r.pfad, Utilities.newBlob(Utilities.base64Decode(r.b64), 'application/pdf', name(r.pfad))); return aus({ ok: true }); }
+    // Ab v23 (M-A02): Ausgangs-PDFs nur einmal schreiben – ein vorhandenes Original wird nie überschrieben
+    if (r.cmd === 'pdf') { pfadPruefen(r.pfad, 'pdf'); pdfPruefen(r.b64); if (datei(r.pfad)) return aus({ ok: true, vorhanden: true }); schreiben(r.pfad, Utilities.newBlob(Utilities.base64Decode(r.b64), 'application/pdf', name(r.pfad))); return aus({ ok: true }); }
     if (r.cmd === 'mail') return aus(mail(r));
     if (r.cmd === 'fehlend') return aus({ ok: true, liste: fehlendAendern(r) });
     if (r.cmd === 'eingangSammeln') { if (r.ab) PropertiesService.getScriptProperties().setProperty('ab', r.ab); const n = sammelnIntern(false) + nachtraegeOrdner(); return aus({ ok: true, neu: n, liste: vorschlaege(register()), ab: abDatum(), ignorieren: ignorierListe() }); }
@@ -275,7 +282,7 @@ let REG_MERK = null; // Register einmal je Aufruf lesen
 function register() { if (REG_MERK) return JSON.parse(JSON.stringify(REG_MERK)); const f = datei([...EIN, 'register.json']); REG_MERK = f ? JSON.parse(f.getBlob().getDataAsString('UTF-8')) : []; return JSON.parse(JSON.stringify(REG_MERK)); }
 function registerSpeichern(l) { const t = JSON.stringify(l); schreiben([...EIN, 'register.json'], Utilities.newBlob(t, 'application/json', 'register.json'), t); REG_MERK = JSON.parse(t); }
 function sammeln() { const lock = LockService.getScriptLock(), T0 = Date.now(); if (!lock.tryLock(60000)) return; try { // ab v20: Nachzügler-Arbeit nur, solange der Lauf kurz ist (die App wartet sonst auf die Sperre)
-   sammelnIntern(true); try { gmailNachholen(15); } catch (x) { fehlerMerken('Gmail nachholen', x, true); } try { privatAufraeumen(30); } catch (x) { fehlerMerken('Privat aufräumen', x, true); } nachtraegeOrdner(); if (Date.now() - T0 < 20000) analyseNachholen(4); if (Date.now() - T0 < 25000) md5Nachholen(null, 25); } catch (x) { fehlerMerken('Einsammeln', x); throw x; } finally { lock.releaseLock(); } }
+   sammelnIntern(true); if (laufzeit() < 150000) { try { gmailNachholen(15); } catch (x) { fehlerMerken('Gmail nachholen', x, true); } } if (laufzeit() < 180000) { try { privatAufraeumen(30); } catch (x) { fehlerMerken('Privat aufräumen', x, true); } } if (!zeitKnapp()) nachtraegeOrdner(); if (Date.now() - T0 < 20000) analyseNachholen(4); if (Date.now() - T0 < 25000) md5Nachholen(null, 25); } catch (x) { fehlerMerken('Einsammeln', x); throw x; } finally { lock.releaseLock(); } }
 function sammelnIntern(melden) {
   const liste = register(), bekannt = new Set(liste.map(x => x.msg));
   const kw = '{subject:rechnung subject:invoice subject:receipt subject:quittung subject:beleg subject:bill subject:gutschrift subject:zahlungsbeleg subject:"your order" filename:rechnung filename:invoice filename:receipt filename:quittung}';
@@ -286,9 +293,12 @@ function sammelnIntern(melden) {
   const threads = [], neu = [], tz = 'Europe/Berlin';
   for (let s = 0; s < 500; s += 100) { const t = GmailApp.search(q, s, 100); threads.push(...t); if (t.length < 100) break; }
   const label = lbl('KUHTIQ Belege/Zu prüfen'), ign = ignorierListe();
+  let gespeichert = 0, abgebrochen = false;
   for (const th of threads) {
+    if (zeitKnapp()) { abgebrochen = true; break; }
     let neuImThread = false;
     for (const m of th.getMessages()) {
+      if (zeitKnapp()) { abgebrochen = true; break; } // nicht begonnene Mails holt der nächste Lauf (Register kennt sie nicht)
       if (bekannt.has(m.getId()) || m.getDate() < new Date(abDatum())) continue;
       if (ignoriert(m.getFrom() + ' ' + m.getSubject(), ign)) { bekannt.add(m.getId()); continue; }
       const pf = postfachVon(m);
@@ -312,11 +322,13 @@ function sammelnIntern(melden) {
         liste.push(e2); neu.push(e2); neuImThread = true;
       });
       bekannt.add(m.getId());
+      if (neu.length - gespeichert >= ZWISCHEN_ALLE) { registerSpeichern(liste); gespeichert = neu.length; } // ab v23: Zwischenstand – ein harter Abbruch verliert höchstens 4 Belege
     }
     if (neuImThread) th.addLabel(label);
   }
+  if (abgebrochen) fehlerMerken('Einsammeln', 'Zeitgrenze nach ' + Math.round(laufzeit() / 1000) + ' s erreicht – ' + neu.length + ' Belege gespeichert, Rest im nächsten Lauf', true);
   if (neu.length) {
-    registerSpeichern(liste);
+    if (neu.length > gespeichert) registerSpeichern(liste);
     if (melden) {
       const ich = Session.getEffectiveUser().getEmail();
       const zeilen = neu.map(e2 => '• ' + e2.datum + '  ' + e2.lieferant + '  ' + (e2.betrag ? e2.betrag.toFixed(2).replace('.', ',') + ' ' + e2.waehrung : '') + '  (' + e2.betreff + ')').join('\n');
@@ -779,6 +791,7 @@ function datevSenden(ids, erneut) {
   if (!Object.keys(adr).length) throw new Error('Noch keine DATEV-Adresse eingetragen (Einstellungen › DATEV Upload Mail).');
   if (!datevAbsenderOk()) throw new Error('Der Absender ' + DATEV_ABSENDER + ' ist im Gmail-Konto nicht als „Senden als“-Adresse eingerichtet.');
   for (const id of ids.slice(0, 200)) {
+    if (zeitKnapp()) { erg.push({ id: id, ok: false, err: 'Zeitgrenze erreicht – nicht gesendet, bitte erneut „An DATEV senden“' }); continue; } // ab v23
     const e2 = l.find(x => x.id === id);
     const fehler = t => { erg.push({ id: id, ok: false, err: t }); if (e2) { e2.datev = e2.datev || {}; (e2.datev.protokoll = e2.datev.protokoll || []).push({ zeit: new Date().toISOString(), aktion: 'Fehler', text: t }); } };
     if (!e2) { erg.push({ id: id, ok: false, err: 'Beleg nicht gefunden' }); continue; }
@@ -797,12 +810,14 @@ function datevSenden(ids, erneut) {
       e2.datev = Object.assign({}, e2.datev || {}, { status: 'versendet', versendetAm: jetzt, an: an }); delete e2.datev.vonHand;
       (e2.datev.protokoll = e2.datev.protokoll || []).push({ zeit: jetzt, aktion: 'versendet', an: an });
       prot.push('DATEV | an ' + an + ' | ' + f.getName());
+      registerSpeichern(l); // ab v23: sofort festhalten, dass diese Mail raus ist – sonst würde sie nach einem Abbruch erneut gesendet
       try {
         f.moveTo(hochOrdner(e2));
         e2.status = 'hochgeladen'; e2.hochgeladenAm = heute(); e2.datev.status = 'uebernommen'; e2.datev.uebernommenAm = e2.hochgeladenAm;
         e2.datev.protokoll.push({ zeit: new Date().toISOString(), aktion: 'nach „3 Hochgeladen“' });
       } catch (x) { e2.datev.protokoll.push({ zeit: new Date().toISOString(), aktion: 'Fehler', text: 'gesendet, aber nicht verschoben: ' + String((x && x.message) || x) }); fehlerMerken('DATEV verschieben', x); }
       e2.geaendert = new Date().toISOString();
+      registerSpeichern(l);
       erg.push({ id: id, ok: true });
     } catch (x) { fehler(String((x && x.message) || x)); if (/Tageslimit/.test(String(x && x.message))) break; }
   }
@@ -866,8 +881,16 @@ function freitagsRoutine() {
   if (Utilities.formatDate(new Date(), 'Europe/Berlin', 'u') !== '5' || P.getProperty('freitag:' + h) === '1') return;
   P.setProperty('freitag:' + h, '1');
   if (P.getProperty('datev:freitag') === '1' && Object.keys(datevAdressen()).length) {
-    const adr = datevAdressen(), ids = register().filter(e2 => e2.status === 'geprueft' && BELEGARTEN.indexOf(e2.art || 'rechnung') >= 0 && e2.typ && adr[e2.typ] && !(e2.datev && (e2.datev.status || e2.datev.vonHand))).map(e2 => e2.id);
-    if (ids.length) { try { datevSenden(ids, false); } catch (x) { fehlerMerken('Freitag DATEV', x); } }
+    // Ab v23 (M-A06): nur mit Server-Sperre – nie gleichzeitig mit „An DATEV senden“ aus der App (doPost hält dieselbe Sperre).
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(120000)) fehlerMerken('Freitag DATEV', 'Server beschäftigt – Freitags-Versand übersprungen', true);
+    else {
+      try {
+        REG_MERK = null; // Register nach dem Warten frisch lesen (die App kann es inzwischen geändert haben)
+        const adr = datevAdressen(), ids = register().filter(e2 => e2.status === 'geprueft' && BELEGARTEN.indexOf(e2.art || 'rechnung') >= 0 && e2.typ && adr[e2.typ] && !(e2.datev && (e2.datev.status || e2.datev.vonHand))).map(e2 => e2.id);
+        if (ids.length) { try { datevSenden(ids, false); } catch (x) { fehlerMerken('Freitag DATEV', x); } }
+      } finally { lock.releaseLock(); }
+    }
   }
   if (wochenmailAn()) { try { wochenmail(false); } catch (x) { fehlerMerken('Wochenmail', x); } }
 }
