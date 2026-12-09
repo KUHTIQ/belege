@@ -33,13 +33,19 @@
 
     doc.setProperties({ title: `${TITEL[b.art]} ${nr}`, author: F.name, creator: 'KUHTIQ Operator' });
 
+    // Pflichtangabe § 14 Abs. 4 Nr. 2 UStG: USt-IdNr. und/oder Steuernummer mit Wert, nie nur „Ust.“
+    function steuerAngabe(F) {
+      const id = String(F.ustid || '').trim(), st = String(F.steuernr || '').trim();
+      return (id ? ' • USt-IdNr. ' + id : '') + (st ? ' • Steuernummer ' + st : '');
+    }
+
     function letterhead() {
       doc.addImage(logo, 'JPEG', 41.5, 12, 127, 20);
       font('normal', 7.6, 70);
       const fl = [
         `${F.name}, ${F.strasse}, ${F.plzOrt} • Geschäftsführer: ${F.gf}`,
         `Registergericht: ${F.registergericht} • Handelsregister: ${F.hrb}`,
-        `${F.bank}: IBAN ${F.iban}${F.bic ? ' • BIC ' + F.bic : ''} • Ust. ${F.ustid}`
+        `${F.bank}: IBAN ${F.iban}${F.bic ? ' • BIC ' + F.bic : ''}${steuerAngabe(F)}`
       ];
       fl.forEach((l, i) => t(l, 105, 281 + i * 3.9, { align: 'center' }));
       if (!b.nummer) {

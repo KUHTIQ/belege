@@ -139,6 +139,16 @@ def main():
         pdf = pc.evaluate('''async (nr) => { const b = DB.data.belege.find(x => x.nummer === nr); const blob = await pdfBlob(b); const t = await blob.slice(0, 5).text(); return [blob.size, t]; }''', n1)
         ok(pdf[1] == '%PDF-' and pdf[0] > 3000, f'PDF erzeugt ({pdf[0]} Bytes)')
         ok('pdf' in fake.aufrufe, 'PDF an Server (Drive) übergeben')
+        # 1.30.2: Brieffuß muss „USt-IdNr. <Nummer>“ tragen (Pflichtangabe § 14 UStG), nie nur „Ust.“
+        import base64, io
+        from pypdf import PdfReader
+        b64 = pc.evaluate('''async (nr) => { const b = DB.data.belege.find(x => x.nummer === nr); const u8 = new Uint8Array(await (await pdfBlob(b)).arrayBuffer()); let s = ''; u8.forEach(c => s += String.fromCharCode(c)); return btoa(s); }''', n1)
+        txt = PdfReader(io.BytesIO(base64.b64decode(b64))).pages[0].extract_text()
+        fuss = pc.evaluate('DB.data.settings.firma.ustid')
+        ok(fuss and ('USt-IdNr. ' + fuss) in txt, 'Brieffuß enthält USt-IdNr. mit Nummer')
+        ok(re.search(r'Ust\.\s*$', txt, re.M) is None, 'Brieffuß endet nicht mit leerem „Ust.“')
+        ok(pc.evaluate("migrate({ settings: { firma: { ustid: '', steuernr: '' } } }).settings.firma.ustid") == pc.evaluate('defaultData().settings.firma.ustid'), 'leere USt-IdNr. wird beim Laden ergänzt')
+        ok(pc.evaluate("migrate({ settings: { firma: { ustid: '', steuernr: '123/456' } } }).settings.firma.ustid") == '', 'mit Steuernummer bleibt USt-IdNr. leer')
 
         print('5. Abgleich zweier Geräte')
         ok(pc.evaluate('syncNow()'), 'PC gleicht ab')

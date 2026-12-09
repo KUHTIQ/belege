@@ -1,7 +1,7 @@
 /* KUHTIQ Operator – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 /* KUHTIQ Operator – Kern: Hilfen, Datenmodell, Speicher, Rechnen, Kunden, Nummern, Belege, Router, Modal, Combo-Suche. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
-const APPVERSION = '1.30.1';
+const APPVERSION = '1.30.2';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -99,7 +99,7 @@ function defaultData() {
     belege: []
   };
 }
-function migrate(d) { const def = defaultData(); d.settings = Object.assign({}, def.settings, d.settings || {}); for (const k of ['firma', 'nummern', 'texte']) d.settings[k] = Object.assign({}, def.settings[k], d.settings[k] || {}); d.settings.texte.rechnung = String(d.settings.texte.rechnung || '').replace(/\nZahlungsbedingungen: Sofort fällig, ohne Abzug\./, ''); if (typeof d.settings.nummern.praefix !== 'object') d.settings.nummern = def.settings.nummern; d.settings.nummern.praefix.spende ||= 'SP'; d.settings.nummern.zaehler.spende ||= { jahr: 2026, naechste: 1 }; if (d.settings.mail) { d.settings.mail.absender ||= 'admin@kuhtiq.de'; if (d.settings.mail.von === undefined) d.settings.mail.von = 'vertrieb@kuhtiq.de'; } d.kunden ||= []; d.artikel ||= []; d.belege ||= []; return d; }
+function migrate(d) { const def = defaultData(); d.settings = Object.assign({}, def.settings, d.settings || {}); for (const k of ['firma', 'nummern', 'texte']) d.settings[k] = Object.assign({}, def.settings[k], d.settings[k] || {}); if (!String(d.settings.firma.ustid || '').trim() && !String(d.settings.firma.steuernr || '').trim()) d.settings.firma.ustid = def.settings.firma.ustid; d.settings.texte.rechnung = String(d.settings.texte.rechnung || '').replace(/\nZahlungsbedingungen: Sofort fällig, ohne Abzug\./, ''); if (typeof d.settings.nummern.praefix !== 'object') d.settings.nummern = def.settings.nummern; d.settings.nummern.praefix.spende ||= 'SP'; d.settings.nummern.zaehler.spende ||= { jahr: 2026, naechste: 1 }; if (d.settings.mail) { d.settings.mail.absender ||= 'admin@kuhtiq.de'; if (d.settings.mail.von === undefined) d.settings.mail.von = 'vertrieb@kuhtiq.de'; } d.kunden ||= []; d.artikel ||= []; d.belege ||= []; return d; }
 
 const DB = { data: null };
 const S = () => DB.data.settings;

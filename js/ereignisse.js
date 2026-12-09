@@ -161,6 +161,7 @@ async function finalize(b) {
   if (!b.positionen.length) probs.push('Keine Positionen.');
   if (b.positionen.some(p => !String(p.name).trim())) probs.push('Eine Position hat keine Bezeichnung.');
   const c = calc(b); if (c.groups.some(g => g.rate === 0) && !String(b.steuerhinweis).trim()) probs.push('Bei 0 % USt. muss der Grund angegeben werden.');
+  const F = DB.data.settings.firma || {}; if (b.art !== 'spende' && !String(F.ustid || '').trim() && !String(F.steuernr || '').trim()) probs.push('In den Einstellungen fehlt die USt-IdNr. bzw. Steuernummer der Firma (Pflichtangabe).');
   if (probs.length) return toast(probs.join(' '), true);
   const what = previewNumber(b.art);
   if (!confirm(`${ART[b.art]} abschließen?\n\nDie Nummer wird vergeben (voraussichtlich ${what}) und der Beleg kann danach nicht mehr geändert werden.`)) return;
