@@ -272,9 +272,16 @@ def main(einzeln=True):
         ok(not z['srv'].get('posten') and next(x for x in z['fehlend'] if x['id'] == p2)['status'] == 'offen', 'Posten gelöst: wieder offen')
 
         print('K8. Gmail nach dem Ablegen (ab v14): archiviert + gelesen, offene Nachbarn')
+        page.evaluate('''() => { if (window.__srvLog) return; window.__srvLog = []; const o = srv; srv = async (cmd, data, ...r) => { const t = Date.now(); try { const j = await o(cmd, data, ...r); window.__srvLog.push([cmd, data && data.id, data && data.status, 'ok', Date.now() - t]); return j; } catch (e) { window.__srvLog.push([cmd, data && data.id, data && data.status, String(e.message).slice(0, 80), Date.now() - t]); throw e; } }; }''')
         neu = lambda e: page.evaluate('async (e) => { GsAttrappe.beleg(e, "x"); while (EIN.laden) await new Promise(r => setTimeout(r, 50)); await einLaden(); }', e)
         def fertig(id, neu_erwartet=False):
-            page.wait_for_function('([id, n]) => { const r = GsAttrappe.register().find(x => x.id === id); return r && (n ? r.status === "neu" : r.status !== "neu"); }', arg=[id, neu_erwartet], timeout=25000)
+            try:
+                page.wait_for_function('([id, n]) => { const r = GsAttrappe.register().find(x => x.id === id); return r && (n ? r.status === "neu" : r.status !== "neu"); }', arg=[id, neu_erwartet], timeout=25000)
+            except Exception:  # gezielte Diagnose statt nur „Timeout“
+                d = page.evaluate('''(id) => { const r = GsAttrappe.register().find(x => x.id === id) || {}; const l = (EIN.liste || []).find(x => x.id === id) || {};
+                  return { srv: r.status, app: l.status, offen: EIN_OFFEN, laden: !!EIN.laden, modal: !$('#modal').hidden, toast: $('#toast').hidden ? '' : $('#toast').textContent, sperre: !!GsAttrappe.ST.sperreBelegt, aufrufe: (window.__srvLog || []).slice(-8) }; }''', id)
+                print('  DIAGNOSE K8', id, d)
+                raise
         g = lambda t: page.evaluate('(t) => ({ l: GsAttrappe.labels(t), a: GsAttrappe.archiviert(t), r: GsAttrappe.gelesen(t) })', t)
         # a) zwei Anhänge derselben Mail (z. B. PDF + XML): erster abgelegt → Mail erledigt
         neu({'id': 'gk8x1-0', 'msg': 'gk8x1', 'thread': 'tgk8x1', 'datum': '2026-12-01', 'lieferant': 'Alto', 'art': 'rechnung'})

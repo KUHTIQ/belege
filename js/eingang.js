@@ -86,8 +86,13 @@ function viewEingang() {
   </tbody></table><p class="small muted">Summe der angezeigten Belege in Euro: <b>${eur(sum)}</b></p>` : `<div class="empty">${f === 'neu' ? 'Keine neuen Belege – alles geprüft.' : 'Keine Belege in dieser Ansicht.'}</div>`}
   <p class="small muted">Eingesammelt werden Rechnungen an invoice@, office@, vertrieb@ und einkauf@ (an admin@ nur Mails mit Rechnungs-PDF/-XML) seit ${EIN.ab ? dde(EIN.ab) : '–'} – automatisch alle 15 Minuten. Bei neuen Belegen kommt eine Benachrichtigung per Mail. Rechnungen aus Portalen (z. B. Alibaba) einfach an invoice@kuhtiq.de weiterleiten. Belege, die nicht per Mail kamen (Foto, PDF vom PC), im Reiter „Belege“ hinzufügen – doppelte erkennt die App.</p>`;
 }
+// Ab 1.31.0: jedes Öffnen bekommt eine Nummer. Eine spät eintreffende PDF eines vorher geöffneten Belegs wird verworfen
+// (sonst konnte sie im Fenster des neuen Belegs erscheinen und unter dessen Namen abgelegt werden), und das automatische
+// Öffnen des nächsten Belegs nach dem Speichern unterbleibt, wenn inzwischen ein anderer Beleg geöffnet wurde.
+let EIN_FENSTER = 0;
 async function einOeffnen(id) {
   const e = (EIN.liste || []).find(x => x.id === id); if (!e) return;
+  const fenster = ++EIN_FENSTER;
   // Vorschlag aus dem letzten Beleg desselben Absenders – nur bei echten Lieferanten-Adressen. Eigene Weiterleitungen (@kuhtiq.de) und Sammel-Absender haben viele Lieferanten.
   const vorOk = m => m && !m.includes('@kuhtiq.') && !/@(gmail|googlemail|outlook|hotmail|gmx|web|t-online|yahoo|icloud)\./.test(m);
   const vor = !e.typ && vorOk(einMail(e)) && (EIN.liste || []).filter(x => x !== e && x.status === 'geprueft' && einMail(x) === einMail(e)).sort((a, b) => String(b.geaendert).localeCompare(String(a.geaendert)))[0];
@@ -138,10 +143,10 @@ async function einOeffnen(id) {
       if (zahlung && posten && posten.id !== e.posten) { zahlung.status = 'bezahlt'; zahlung.bezahltAm = posten.datum; zahlung.bezahltBetrag = Math.abs(num(posten.betrag)); zahlung.konto = /amex/i.test(posten.konto) ? 'Amex' : zahlKonten()[0]; }
       const daten = { id: e.id, status: act === 'geprueft' && e.status === 'hochgeladen' && beleg ? 'hochgeladen' : act, typ: beleg ? fd.typ : e.typ, lieferant: fd.lieferant.trim() || e.lieferant, datum: fd.datum || e.datum, betrag, waehrung: fd.waehrung, notiz: fd.notiz, rnr: fd.rnr.trim(), art: fd.art, label: lab, zahlung, posten: 'posten' in fd ? (posten ? posten.id : '') : undefined };
       // Sofort in der App übernehmen, Server (Drive-Ablage, Gmail-Label) arbeitet im Hintergrund – der Google-Server braucht dafür oft 5–15 Sekunden.
-      einSpeichernHintergrund(e, daten, act === 'geprueft' && e.status !== 'hochgeladen' && FS.ok ? EIN.blob : null, beleg);
+      einSpeichernHintergrund(e, daten, act === 'geprueft' && e.status !== 'hochgeladen' && FS.ok && fenster === EIN_FENSTER ? EIN.blob : null, beleg);
       einBadge(); route();
       const naechster = act !== 'neu' && EIN.filter === 'neu' && EIN.liste.filter(x => x.status === 'neu' && !x._speichert).sort((a, b) => (b.datum + b.erfasst).localeCompare(a.datum + a.erfasst))[0];
-      if (naechster) { setTimeout(() => einOeffnen(naechster.id), 50); }
+      if (naechster) { setTimeout(() => { if (EIN_FENSTER === fenster && $('#modal').hidden) einOeffnen(naechster.id); }, 50); }
       return true;
     }, true);
   const artSel = $('#einf [name=art]'), typBox = $('#eintypbox');
@@ -152,10 +157,11 @@ async function einOeffnen(id) {
   EIN.blob = null;
   try {
     const j = await einDatei(id);
+    if (fenster !== EIN_FENSTER) return; // inzwischen anderer Beleg geöffnet
     const bytes = Uint8Array.from(atob(j.b64), c => c.charCodeAt(0)); EIN.blob = new Blob([bytes], { type: sicherTyp(j.typ, e.dateiname) }); j.typ = EIN.blob.type;
     const el = $('#einprev'); if (!el) return;
     if (!(await belegAnsicht(el, EIN.blob, e.dateiname))) { const url = URL.createObjectURL(EIN.blob); el.innerHTML = `<div class="empty">E-Rechnung (XML) – Original wird unverändert aufbewahrt.</div><a class="btn sm" href="${url}" download="${esc(e.dateiname)}">XML herunterladen</a>`; }
-  } catch (err) { const el = $('#einprev'); if (el) el.innerHTML = `<div class="empty">Vorschau nicht möglich: ${esc(err.message)}</div>`; }
+  } catch (err) { if (fenster !== EIN_FENSTER) return; const el = $('#einprev'); if (el) el.innerHTML = `<div class="empty">Vorschau nicht möglich: ${esc(err.message)}</div>`; }
 }
 // Speichern im Hintergrund: Eintrag sofort lokal ändern, Aufrufe nacheinander an den Server (der arbeitet ohnehin einen nach dem anderen ab).
 let EIN_WARTE = Promise.resolve(), EIN_OFFEN = 0;

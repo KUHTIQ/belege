@@ -241,11 +241,38 @@ def a6(browser, base):
     ctx.close()
 
 
+def a7(browser, base):
+    print('A7. Prüf-Fenster Eingang: schneller Wechsel (Befund K8, 15.12.)')
+    ctx, p = neue_seite(browser, base)
+    for n in (1, 2, 3):
+        p.evaluate('(n) => GsAttrappe.beleg({ id: "fw" + n + "-0", msg: "fw" + n, thread: "tfw" + n, datum: "2026-12-0" + n, lieferant: "Fenster " + n, art: "rechnung" }, "Inhalt-" + n)', n)
+    p.evaluate('async () => { while (EIN.laden) await new Promise(r => setTimeout(r, 50)); await einLaden(); }')
+    # a) PDF von Beleg 1 kommt erst, nachdem Beleg 2 geöffnet wurde → darf nicht in Fenster 2 landen
+    p.evaluate("""() => { const o = srv; window.__srvOrig = o; srv = async (cmd, d, ...r) => { if (cmd === 'eingangDatei' && d && d.id === 'fw1-0') await new Promise(x => setTimeout(x, 700)); return o(cmd, d, ...r); }; }""")
+    p.evaluate('() => { einOeffnen("fw1-0"); }')
+    p.wait_for_timeout(100)
+    p.evaluate('() => { closeModal(); einOeffnen("fw2-0"); }')
+    p.wait_for_timeout(1500)
+    titel = p.evaluate('document.querySelector("#modal h2")?.textContent || ""')
+    blob = p.evaluate('async () => EIN.blob ? new TextDecoder().decode(new Uint8Array(await EIN.blob.arrayBuffer())) : ""')
+    ok('Fenster 2' in titel and 'Inhalt-2' in blob and 'Inhalt-1' not in blob, f'spät geladene PDF des vorigen Belegs wird verworfen ({titel!r})')
+    p.evaluate('() => { srv = window.__srvOrig; closeModal(); }')
+    # b) nach dem Speichern öffnet die App den nächsten Beleg – aber nicht, wenn inzwischen ein anderer geöffnet wurde
+    p.evaluate('() => { EIN.filter = "neu"; einOeffnen("fw3-0"); }')
+    p.wait_for_selector('#einf')
+    p.evaluate('async () => { document.querySelector("#modal [data-m=aussortiert]").click(); await new Promise(r => setTimeout(r, 10)); closeModal(); einOeffnen("fw1-0"); }')
+    p.wait_for_timeout(600)
+    titel = p.evaluate('document.querySelector("#modal h2")?.textContent || ""')
+    ok('Fenster 1' in titel, f'automatisches „nächster Beleg“ überschreibt kein selbst geöffnetes Fenster ({titel!r})')
+    ok(not p.errors, 'keine Skriptfehler ' + '; '.join(p.errors))
+    ctx.close()
+
+
 def main():
     srv, base = server_starten()
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
-        for t in (a2, a3, a6):
+        for t in (a2, a3, a6, a7):
             try:
                 t(browser, base)
             except Exception as e:
