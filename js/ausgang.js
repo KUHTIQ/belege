@@ -489,29 +489,51 @@ function viewUebersicht() {
   ang.forEach(b => { anzAng[+b.datum.slice(5, 7) - 1]++; });
   let lauf = 0; const offenVerlauf = brutto.map((v, i) => (lauf += v - eingang[i], Math.max(0, lauf)));
   const offenRe = fertig.filter(b => istRechnung(b) && offenBetrag(b) > 0.005).length;
-  return `<div class="vx-szene"><div class="vx-haupt">${vexaTitel()}${zfl.length ? `<div class="banner${zg.ueber.length || zg.dringend.length ? ' err' : ''}"><span><b>${zfl.length} Rechnung${zfl.length === 1 ? '' : 'en'} bis ${WTAGE[zahlTag()]}, ${dde(zg.zt)} zu zahlen</b> (${eur(zfl.reduce((s2, e) => s2 + (e.waehrung === 'USD' ? 0 : zBetrag(e)), 0))})${zg.ueber.length ? ` – davon ${zg.ueber.length} überfällig` : ''}.</span><a class="btn pri sm" href="#/zahlen">Ansehen</a></div>` : ''}${einNeu ? `<div class="banner"><span><b>${einNeu} neue${einNeu === 1 ? 'r Eingangsbeleg' : ' Eingangsbelege'}</b> zu prüfen.</span><a class="btn pri sm" href="#/eingang">Jetzt prüfen</a></div>` : ''}${vexaModule(offenRe, offen, eur(sum(eingang)), y, EIN.liste ? einNeu : null)}<div class="bar vx-bar"><h1 style="margin:0">Übersicht</h1><span class="grow"></span><select data-act="uj" style="width:auto">${jahre.map(j => `<option ${j === y ? 'selected' : ''}>${j}</option>`).join('')}</select></div>
-  <div class="card"><b>Umsatz netto und Zahlungseingang je Monat</b><div class="legend"><span class="lg a"></span>Umsatz netto <span class="lg b"></span>Zahlungseingang</div>${barChart(umsatz, eingang)}</div>
-  <div class="kpis">${kpiKachel(`Umsatz netto ${y}`, eur(sum(umsatz)), umsatz.slice(0, bis))}${kpiKachel(`Umsatz brutto ${y}`, eur(sum(brutto)), brutto.slice(0, bis))}${kpiKachel(`Zahlungseingang ${y}`, eur(sum(eingang)), eingang.slice(0, bis))}${kpiKachel('Offene Posten', eur(offen), offenVerlauf.slice(0, bis), 'warn')}${kpiKachel(`Rechnungen ${y}`, re.filter(b => b.art === 'rechnung').length, anzRe.slice(0, bis))}${kpiKachel('Angebote angenommen', `${angOk} von ${ang.length}`, anzAng.slice(0, bis))}</div>
+  const hinweise = `${zfl.length ? `<div class="banner${zg.ueber.length || zg.dringend.length ? ' err' : ''}"><span><b>${zfl.length} Rechnung${zfl.length === 1 ? '' : 'en'} bis ${WTAGE[zahlTag()]}, ${dde(zg.zt)} zu zahlen</b> (${eur(zfl.reduce((s2, e) => s2 + (e.waehrung === 'USD' ? 0 : zBetrag(e)), 0))})${zg.ueber.length ? ` – davon ${zg.ueber.length} überfällig` : ''}.</span><a class="btn pri sm" href="#/zahlen">Ansehen</a></div>` : ''}${einNeu ? `<div class="banner"><span><b>${einNeu} neue${einNeu === 1 ? 'r Eingangsbeleg' : ' Eingangsbelege'}</b> zu prüfen.</span><a class="btn pri sm" href="#/eingang">Jetzt prüfen</a></div>` : ''}`;
+  const jahrWahl = `<select data-act="uj" aria-label="Jahr">${jahre.map(j => `<option ${j === y ? 'selected' : ''}>${j}</option>`).join('')}</select>`;
+  return `${hinweise ? `<div class="vx-warnings">${hinweise}</div>` : ''}<section class="vx-dash" aria-label="Übersicht">${vexaFigur()}<div class="vx-content">${vexaTitel()}${vexaModule(offenRe, offen, eur(sum(eingang)), y, EIN.liste ? einNeu : null)}
+  <div class="vx-panels"><section class="vx-glass vx-chart" aria-label="Umsatz netto und Zahlungseingang je Monat"><div class="vx-panel-title">${VXI.bars}<h2>Umsatz und Zahlungen</h2>${jahrWahl}</div><div class="vx-legend"><span><i class="lg a"></i> Umsatz netto</span><span><i class="lg b"></i> Zahlungseingang</span></div>${barChart(umsatz, eingang, true)}</section>
+  ${vexaVorgaenge(EIN.liste ? einNeu : null, offenRe, zg ? zfl.length : null)}</div>
+  <div class="vx-glass vx-lower"><span>Umsatz netto ${y} <b>${eur(sum(umsatz))}</b></span><span>Rechnungen ${y} <b>${re.filter(b => b.art === 'rechnung').length}</b></span><span>Angebote angenommen <b>${angOk} von ${ang.length}</b></span></div></div></section>
+  <div class="vx-mehr"><h2>Kennzahlen ${y}</h2><div class="kpis">${kpiKachel(`Umsatz netto ${y}`, eur(sum(umsatz)), umsatz.slice(0, bis))}${kpiKachel(`Umsatz brutto ${y}`, eur(sum(brutto)), brutto.slice(0, bis))}${kpiKachel(`Zahlungseingang ${y}`, eur(sum(eingang)), eingang.slice(0, bis))}${kpiKachel('Offene Posten', eur(offen), offenVerlauf.slice(0, bis), 'warn')}${kpiKachel(`Rechnungen ${y}`, re.filter(b => b.art === 'rechnung').length, anzRe.slice(0, bis))}${kpiKachel('Angebote angenommen', `${angOk} von ${ang.length}`, anzAng.slice(0, bis))}</div>
   ${wocheKachelHtml()}
-  <h2>Top-Kunden ${y} (netto)</h2><div class="card">${top.length ? top.map(([k, v]) => `<div class="hbar"><span>${esc(k)}</span><div><i style="width:${Math.max(2, v / topMax * 100)}%"></i></div><b class="mono">${eur(v)}</b></div>`).join('') : '<div class="muted">Noch keine Rechnungen in diesem Jahr.</div>'}</div></div>${vexaFigur()}</div>`;
+  <h2>Top-Kunden ${y} (netto)</h2><div class="card">${top.length ? top.map(([k, v]) => `<div class="hbar"><span>${esc(k)}</span><div><i style="width:${Math.max(2, v / topMax * 100)}%"></i></div><b class="mono">${eur(v)}</b></div>`).join('') : '<div class="muted">Noch keine Rechnungen in diesem Jahr.</div>'}</div></div>`;
 }
-// 1.32.2 VEXA V2: Übersicht als Cockpit-Szene – reine Darstellung. Schnellaktionen nutzen die vorhandenen Wege (data-act="new", #/eingang),
-// Zahlen nur aus vorhandenen Daten (keine erfundenen Werte). VEXA ist eine statische Grafik, keine KI. Reihenfolge: Titel, Hinweise, Aktionen, Kennzahlen, Diagramm.
+// 1.32.3 VEXA V3: Übersicht nach der fertigen ChatGPT-Vorlage (KUHTIQ_VEXA_Cockpit_V3) – reine Darstellung.
+// Schnellaktionen/Kacheln/Vorgänge nutzen nur die vorhandenen Wege (data-act="new", #/eingang, #/belege/rechnung, #/zahlen, #/zahlungen),
+// Zahlen nur aus vorhandenen Daten (keine erfundenen Werte). VEXA ist eine statische Grafik, keine KI.
+const VXI = {
+  invoice: '<svg viewBox="0 0 24 24" class="svgic vx-icon" aria-hidden="true"><path d="M4 3h10l5 5v13H4zM14 3v5h5M8 12h7M8 16h7M13 11c-5-3-7 6-1 6h2"/></svg>',
+  addfile: '<svg viewBox="0 0 24 24" class="svgic vx-icon" aria-hidden="true"><path d="M4 3h10l5 5v4M14 3v5h5M4 3v18h10M17 15v7m-3.5-3.5h7M8 12h4"/></svg>',
+  stack: '<svg viewBox="0 0 24 24" class="svgic vx-icon" aria-hidden="true"><path d="m2 8 10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>',
+  coin: '<svg viewBox="0 0 24 24" class="svgic vx-icon" aria-hidden="true"><ellipse cx="9" cy="5" rx="6" ry="3"/><path d="M3 5v8c0 3 12 4 12 0V5M3 9c0 3 12 4 12 0M3 13v4c0 3 7 4 11 2M15 10c6-1 9 1 6 3-2 2-8 1-8-1M21 13v5c0 2-5 4-8 1v-5"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" class="svgic vx-icon" aria-hidden="true"><path d="M4 3h10l5 5v4M14 3v5h5M4 3v18h8"/><circle cx="17" cy="17" r="5"/><path d="M17 14v3l2 1"/></svg>',
+  bars: '<svg viewBox="0 0 24 24" class="svgic vx-icon" aria-hidden="true"><path d="M4 20v-7m5 7V8m5 12V4m5 16V1"/></svg>',
+  check: '<svg viewBox="0 0 24 24" class="svgic vx-icon" aria-hidden="true"><path d="m4 12 5 5L20 5"/></svg>',
+  arrow: '<svg viewBox="0 0 24 24" class="svgic vx-icon" aria-hidden="true"><path d="M5 19 19 5M8 5h11v11"/></svg>'
+};
 function vexaTitel() {
-  return `<header class="vx-titel"><div class="vx-marke" role="heading" aria-level="2"><span>KUHTIQ</span></div><div class="vx-op"><i aria-hidden="true"></i><span>Operator</span><i aria-hidden="true"></i></div><div class="vx-sub">Business Control Center</div></header>`;
+  return `<header class="vx-heading"><h1 class="vx-h1"><span class="vx-metal">KUHTIQ</span><span class="vx-sr"> Operator – Übersicht</span></h1><div class="vx-operator" aria-hidden="true"><span></span><b>OPERATOR</b><span></span></div><p>Business Control Center</p></header>`;
 }
 function vexaModule(offenAnz, offenSumme, eingangSumme, jahr, pruefAnz) {
-  const kachel = (href, ic, titel, wert, unter) => `<a class="vx-stat" href="${href}"><span class="vx-stat-kopf"><span class="vx-stat-ic" aria-hidden="true">${ic}</span><span class="vx-stat-t">${titel}</span></span><b>${wert}</b>${unter ? `<small>${unter}</small>` : ''}<span class="vx-pfeil" aria-hidden="true">›</span></a>`;
-  return `<div class="vx-aktionen">
-    <button class="vx-akt vx-aktiv" data-act="new" data-art="rechnung"><span class="vx-akt-ic" aria-hidden="true"><svg viewBox="0 0 24 24" class="svgic" aria-hidden="true"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5"/><path d="M15 12.6a3 3 0 1 0 0 4.8"/><path d="M9 14h4.5M9 16h4.5"/></svg></span><span>Rechnung <br>erstellen</span></button>
-    <button class="vx-akt" data-act="new" data-art="angebot"><span class="vx-akt-ic" aria-hidden="true"><svg viewBox="0 0 24 24" class="svgic" aria-hidden="true"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21H12"/><path d="M14 3l5 5v4"/><path d="M14 3v5h5"/><path d="M17.5 15v6M14.5 18h6"/></svg></span><span>Angebot <br>erstellen</span></button>
-    <a class="vx-akt" href="#/eingang"><span class="vx-akt-ic" aria-hidden="true"><svg viewBox="0 0 24 24" class="svgic" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 4-2"/><path d="m16.5 19 1.5 1.5 3-3"/></svg></span><span>Belege <br>prüfen</span></a>
+  const kachel = (href, ic, titel, wert, unter) => `<a class="vx-glass vx-kpi" href="${href}"><span class="vx-kpi-label">${ic}<span>${titel}</span></span><strong>${wert}</strong><small>${unter || '&nbsp;'}</small><span class="vx-chev" aria-hidden="true">›</span></a>`;
+  return `<div class="vx-actions" role="group" aria-label="Schnellaktionen">
+    <button class="vx-glass vx-action vx-active" data-act="new" data-art="rechnung">${VXI.invoice}<span>Rechnung<br> erstellen</span></button>
+    <button class="vx-glass vx-action" data-act="new" data-art="angebot">${VXI.addfile}<span>Angebot<br> erstellen</span></button>
+    <a class="vx-glass vx-action" href="#/eingang">${VXI.stack}<span>Belege<br> prüfen</span></a>
   </div>
-  <div class="vx-stats">${kachel('#/belege/rechnung', '<svg viewBox="0 0 24 24" class="svgic" aria-hidden="true"><path d="M13 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21H10"/><path d="M13 3l5 5v1"/><circle cx="16" cy="16" r="5"/><path d="M16 13.5V16l1.8 1.2"/></svg>', 'Offene Rechnungen', offenAnz, eur(offenSumme))}${kachel('#/zahlungen', '<svg viewBox="0 0 24 24" class="svgic" aria-hidden="true"><ellipse cx="9" cy="6" rx="6" ry="2.5"/><path d="M3 6v4c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5V6"/><path d="M3 10v4c0 1.4 2.7 2.5 6 2.5"/><ellipse cx="15" cy="14" rx="6" ry="2.5"/><path d="M9 14v4c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5v-4"/></svg>', `Zahlungseingänge ${jahr}`, eingangSumme, '')}${kachel('#/eingang', '<svg viewBox="0 0 24 24" class="svgic" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 4-2"/><path d="m16.5 19 1.5 1.5 3-3"/></svg>', 'Belege zur Prüfung', pruefAnz === null ? '–' : pruefAnz, pruefAnz === null ? 'wird geladen' : '')}</div>`;
+  <div class="vx-metrics">${kachel('#/belege/rechnung', VXI.clock, 'Offene Rechnungen', offenAnz, eur(offenSumme))}${kachel('#/zahlungen', VXI.coin, 'Zahlungseingänge', eingangSumme, jahr)}${kachel('#/eingang', VXI.stack, 'Belege zur Prüfung', pruefAnz === null ? '–' : pruefAnz, pruefAnz === null ? 'wird geladen' : 'Offen')}</div>`;
+}
+// Offene Vorgänge: nur echte Zustände mit vorhandenen Zielen (keine erfundenen Aufgaben)
+function vexaVorgaenge(pruefAnz, offenAnz, zahlAnz) {
+  const zeile = (href, ic, text, wert) => `<a class="vx-workrow" href="${href}">${ic}<span>${text}</span><b>${wert}</b></a>`;
+  return `<section class="vx-glass vx-sidepanel" aria-label="Offene Vorgänge"><div class="vx-panel-title">${VXI.check}<h2>Offene Vorgänge</h2></div>
+    ${zeile('#/eingang', VXI.stack, 'Eingangsbelege prüfen', pruefAnz === null ? '–' : pruefAnz)}${zeile('#/belege/rechnung', VXI.clock, 'Offene Rechnungen', offenAnz)}${zahlAnz ? zeile('#/zahlen', VXI.arrow, 'Rechnungen zu zahlen', zahlAnz) : zeile('#/zahlungen', VXI.coin, 'Zahlungen ansehen', '›')}
+    <a class="btn pri vx-full" href="#/eingang">Belege prüfen <span aria-hidden="true">›</span></a></section>`;
 }
 function vexaFigur() {
-  return `<aside class="vx-rechts"><div class="vx-buehne"><figure class="vx-figur"><picture><source media="(max-width:720px)" srcset="img/vexa-mobile.webp"><img src="img/vexa-desktop.webp" alt="VEXA – virtuelle Operatorin (Illustration)" width="1024" height="1536" decoding="async"></picture></figure>
-  <div class="vx-schild" aria-hidden="true"><b>VEXA</b><span class="vx-welle"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span>Dein Business.<br>Unter Kontrolle.</span></div></div></aside>`;
+  return `<div class="vx-art" aria-hidden="true"><picture><source media="(max-width:720px)" srcset="img/vexa-v3-mobile.webp"><img src="img/vexa-v3.webp" alt="" width="1024" height="1536" decoding="async"></picture></div>
+  <div class="vx-vexa-label vx-glass" aria-hidden="true"><div class="vx-metal vx-vexa-name">VEXA</div><div class="vx-wave"></div><p>Dein Business.<br>Unter Kontrolle.</p></div>`;
 }
 // Kennzahl-Kachel mit Mini-Kurve (eigenes SVG, Farben über CSS-Variablen --spark-*)
 let SPARK_ID = 0;
@@ -524,11 +546,11 @@ function sparkline(r) {
   return `<div class="spark-box"><svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="${id}f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="sp-f1"/><stop offset="1" class="sp-f2"/></linearGradient><linearGradient id="${id}l" x1="0" y1="0" x2="1" y2="0"><stop offset="0" class="sp-l1"/><stop offset=".55" class="sp-l2"/><stop offset="1" class="sp-l3"/></linearGradient></defs><path d="${linie} L${W} ${H} L0 ${H} Z" fill="url(#${id}f)"/><path d="${linie}" class="sp-linie" stroke="url(#${id}l)" vector-effect="non-scaling-stroke"/></svg><i class="sp-punkt" style="left:${(l[0] / W * 100).toFixed(1)}%;top:${(l[1] / H * 100).toFixed(1)}%"></i></div>`;
 }
 function niceStep(x) { if (x <= 0) return 250; const p = 10 ** Math.floor(Math.log10(x)), f = x / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; }
-function barChart(a, b) {
-  const W = 720, H = 240, L = 62, B = 24, T = 10, max = Math.max(...a, ...b, 0), step = niceStep(max / 4), top = Math.max(step * 4, step * Math.ceil(max / step));
+function barChart(a, b, kompakt) {
+  const W = kompakt ? 440 : 720, H = kompakt ? 200 : 240, L = kompakt ? 44 : 62, B = 24, T = 10, max = Math.max(...a, ...b, 0), step = niceStep(max / 4), top = Math.max(step * 4, step * Math.ceil(max / step));
   const sy = v => T + (H - T - B) * (1 - Math.max(0, v) / top), cw = (W - L) / 12, bw = cw * 0.32;
   let g = ''; for (let v = 0; v <= top + 0.001; v += step) g += `<line x1="${L}" x2="${W}" y1="${sy(v)}" y2="${sy(v)}" class="gl"/><text x="${L - 6}" y="${sy(v) + 4}" text-anchor="end" class="ax">${v >= 1000 ? fmt(v / 1000, 1).replace(/,0$/, '') + ' Tsd.' : fmt(v, 0)}</text>`;
   const bars = MON.map((m, i) => { const x = L + i * cw + cw / 2; return `<rect x="${x - bw - 1}" y="${sy(a[i])}" width="${bw}" height="${sy(0) - sy(a[i])}" rx="2" class="ba"><title>${m}: Umsatz netto ${eur(a[i])}</title></rect><rect x="${x + 1}" y="${sy(b[i])}" width="${bw}" height="${sy(0) - sy(b[i])}" rx="2" class="bb"><title>${m}: Zahlungseingang ${eur(b[i])}</title></rect><text x="${x}" y="${H - 6}" text-anchor="middle" class="ax">${m}</text>`; }).join('');
-  const defs = '<defs><linearGradient id="kq-ga" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="ga1"/><stop offset=".45" class="ga2"/><stop offset="1" class="ga3"/></linearGradient><linearGradient id="kq-gb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="gb1"/><stop offset="1" class="gb2"/></linearGradient></defs>';
-  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Umsatz und Zahlungseingang je Monat">${defs}${g}${bars}</svg>`;
+  const defs = '<defs><linearGradient id="kq-ga" x1="0" y1="0" x2="1" y2="0"><stop offset="0" class="ga1"/><stop offset=".4" class="ga2"/><stop offset="1" class="ga3"/></linearGradient><linearGradient id="kq-gb" x1="0" y1="0" x2="1" y2="0"><stop offset="0" class="gb1"/><stop offset=".45" class="gb2"/><stop offset="1" class="gb3"/></linearGradient></defs>';
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart${kompakt ? ' vx-chart-svg' : ''}" role="img" aria-label="Umsatz und Zahlungseingang je Monat">${defs}${g}${bars}</svg>`;
 }
