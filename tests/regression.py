@@ -238,6 +238,9 @@ def main():
     print('16. Paket A (tests/paket_a.py: eingefrorene Belege + PDF-Prüfsumme, Löschen nur im Testmodus, Zeitwächter, DATEV-Sperre)')
     import paket_a
     FEHLER.extend(paket_a.main())
+    print('17. Handy-Breite (tests/breite.py: 360–430 px, alle Seiten + Eingang-Reiter + Prüf-Fenster, nichts ragt heraus)')
+    import breite
+    FEHLER.extend(breite.main())
     print()
     if FEHLER:
         print(f'{len(FEHLER)} Fehler.')

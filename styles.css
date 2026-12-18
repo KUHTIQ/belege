@@ -700,3 +700,14 @@ html[data-theme="dunkel"] .banner .btn{justify-content:center}
   html[data-theme="dunkel"] .vx-glass,html[data-theme="dunkel"] .card,html[data-theme="dunkel"] .kpi,html[data-theme="dunkel"] .banner,html[data-theme="dunkel"] table.list,html[data-theme="dunkel"] .empty{background:#fff!important;box-shadow:none!important;border:1px solid #999!important}
   html[data-theme="dunkel"] main .btn,html[data-theme="dunkel"] main select{background:#fff!important;border:1px solid #999!important;box-shadow:none!important}
   html[data-theme="dunkel"] .chart .ax{fill:#333}html[data-theme="dunkel"] .vx-operator span{background:#999;box-shadow:none}}
+/* 1.32.4 Handy: nichts ragt über den Bildschirmrand (iPhone verschob sonst die ganze Seite seitlich).
+   Reiter brechen in Zeilen um statt die Seite zu verbreitern; Felder/Bilder/Tabellen bleiben in ihrer Spalte;
+   als letzte Sicherung wird seitlicher Überstand abgeschnitten statt die Seite zu verbreitern. */
+@media (max-width:720px){
+  .tabs{flex-wrap:wrap;max-width:100%;box-sizing:border-box}
+  .tabs a{flex:1 1 auto;min-width:0;white-space:nowrap;padding:6px 10px}
+  input,select,textarea,img,iframe,svg,table,pre{max-width:100%}
+  input,select,textarea{box-sizing:border-box}
+  pre,.mono{overflow-wrap:anywhere}
+}
+html,body{max-width:100%;overflow-x:clip}
