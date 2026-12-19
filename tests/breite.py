@@ -1,4 +1,4 @@
-"""Handy-Breite (ab 1.32.4): kein Element ragt über den Bildschirmrand (iPhone verschob sonst die ganze Seite seitlich).
+"""Handy-Breite (ab 1.32.4): kein Element ragt über den Bildschirmrand (iPhone verschob sonst die ganze Seite seitlich). Ab 1.32.5 zusätzlich: Eingangskarten schlank (Datum einzeilig, Lieferant sichtbar, Karte ≤ 150 px).
 
 Aufruf im Repo-Ordner:  python3 tests/breite.py
 Prüft 360/375/390/430 px mit langen Namen in allen Hauptseiten, allen Eingang-Reitern und im Prüf-Fenster.
@@ -16,6 +16,10 @@ LISTE = [dict(id='e%d' % i, status=s, datum='2026-12-1%d' % (i % 9), erfasst='20
               betreff='Ihre Rechnung Nr. INV-2026-1234567890-%d für Dezember' % i, betrag='1234,56', waehrung='EUR', typ='Eingangsrechnung',
               dateiname='Rechnung_INV-2026-1234567890_sehr_lang_%d.pdf' % i, postfach='invoice@kuhtiq.de', von='billing-noreply-sehr-lange-adresse@google.com')
          for i, s in enumerate(['neu'] * 4 + ['geprueft'] * 3 + ['hochgeladen'] * 3 + ['eigen'] * 2 + ['aussortiert'] * 2)]
+for _e in LISTE:  # ab 1.32.5: zwei Schilder je Zeile wie im Echtbetrieb („… · bei DATEV“ + „an DATEV gesendet“)
+    if _e['status'] in ('geprueft', 'hochgeladen'):
+        _e.update(typ='Rechnungseingang', nr=7, datev={'status': 'versendet', 'versendetAm': '2026-12-14T10:00', 'an': 'x'})
+KARTE = '''() => [...document.querySelectorAll('table.ein-liste tbody tr')].map(tr => { const d = tr.querySelector('.ein-dat'), l = tr.querySelector('.ein-lief'); return { h: Math.round(tr.getBoundingClientRect().height), d: d ? Math.round(d.getBoundingClientRect().height) : 0, l: l ? Math.round(l.getBoundingClientRect().width) : 0 }; })'''
 DATEN = '''(l) => { SRV = { url: 'https://script.google.com/macros/s/TEST/exec', key: 'x'.repeat(24) }; EIN.liste = l; EIN.laden = false; einLaden = async () => {}; hzFehlendLaden = async () => {};
   const k = { id: uid(), typ: 'firma', firma: 'Sehr lange Firmenbezeichnung Handelsgesellschaft mbH & Co. KG Niederlassung', strasse: 'X', plz: '1', ort: 'Y', land: 'Deutschland', rabatt: 0, kundennr: 'K-9' }; DB.data.kunden.push(k);
   for (let i = 0; i < 3; i++) { const b = newBeleg('rechnung'); b.kundeId = k.id; b.positionen = [{ id: uid(), name: 'Notfallhammer mit Gurtschneider extra lange Bezeichnung', beschreibung: '', einheit: 'Stk.', menge: 3, preis: 12.5, ek: 0, steuer: 19, rabatt: 0 }]; DB.data.belege.push(b); } }'''
@@ -51,6 +55,10 @@ def main():
                     r = p.evaluate(MESS, w)
                     if r:
                         schlecht[v + (' ' + tab if tab else '')] = r
+                    if tab in ('geprueft', 'hochgeladen'):
+                        k = p.evaluate(KARTE)
+                        if not k or any(x['h'] > 150 or x['d'] > 24 or x['l'] < 150 for x in k):
+                            schlecht['Karten ' + tab] = (k or ['keine'])[:2]
             p.evaluate("() => einOeffnen('e0')")
             p.wait_for_timeout(500)
             r = p.evaluate(MESS, w)
