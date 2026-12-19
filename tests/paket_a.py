@@ -236,7 +236,7 @@ def a6(browser, base):
     j = roh(p, {**k, 'cmd': 'datevSenden', 'ids': ['fr1'], 'erneut': True})
     ok(not j.get('ok') and j.get('beschaeftigt') and len([m for m in p.evaluate('GsAttrappe.ST.mails') if 'uploadmail' in m['an']]) == 1, '„An DATEV senden“ aus der App läuft nie parallel zu einem Lauf mit Sperre')
     p.evaluate('() => { GsAttrappe.ST.sperreBelegt = false; }')
-    ok(roh(p, {**k, 'cmd': 'ping'}).get('version') == 23, 'Server meldet Version 23')
+    ok(roh(p, {**k, 'cmd': 'ping'}).get('version') >= 23, 'Server meldet Version ≥ 23 (ab Paket A Teil 2: 24)')
     ok(not p.errors, 'keine Skriptfehler ' + '; '.join(p.errors))
     ctx.close()
 
