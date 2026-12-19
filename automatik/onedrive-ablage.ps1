@@ -1,28 +1,64 @@
-# KUHTIQ - Eingangsbelege automatisch im OneDrive-Ordner ablegen.
+﻿# KUHTIQ - Eingangsbelege automatisch im OneDrive-Ordner ablegen (Windows-Automatik 2, ab Paket A Teil 2).
 # Läuft alle 15 Minuten über die Windows-Aufgabenplanung (Aufgabe "KUHTIQ OneDrive-Ablage"), auch wenn die App zu ist.
 # Holt die Liste vom eigenen Server, legt fehlende Belege in dieselben Ordner wie Google Drive / die App
 # und räumt verschobene Belege so auf wie die App (alte Kopie in den Papierkorb).
 # Verbindung (Server-Adresse + Schlüssel) liegt verschlüsselt nur auf diesem Rechner (%LOCALAPPDATA%\KUHTIQ), nie in OneDrive.
+# Ab Version 2:
+#  - M-A10: Nach 3 Antworten "Falscher Schlüssel" hintereinander STOPPT die Automatik (fragt den Server nicht mehr) und meldet das
+#    dauerhaft: Datei "GESTOPPT <RECHNER>.txt" hier im Ordner, "Letzter Lauf", Protokoll, einmalige Windows-Meldung, Hinweis in der App.
+#    Netz- oder Google-Fehler zählen nie als Schlüsselfehler. Aufheben: "Einrichten.cmd" (neuer Link) oder "Wieder starten.cmd".
+#  - M-A05: Wächter - prüft das Lebenszeichen des Servers (Einsammeln, 7-Uhr-Routine) und meldet sich mit eigenem Lebenszeichen.
+#  - M-A04: kopiert die neueste Tagessicherung des Servers nach "Sicherungen\Server\Tag JJJJ-MM-TT" (SHA-256 gegen das Manifest geprüft)
+#    und vergleicht einmal je Sicherung die Belegdateien im OneDrive-Ordner mit Google Drive (MD5, nur Änderungserkennung).
+#  - M-A07: behält dort die letzten 30 Tagessicherungen + die erste jedes Monats (Rest in den Papierkorb).
+# In Protokollen und Meldungen stehen nie Schlüssel oder Verbindungslinks.
 
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Add-Type -AssemblyName System.Security
 Add-Type -AssemblyName Microsoft.VisualBasic
 
+$SkriptVersion = '2'
 $Projekt = Split-Path -Parent $PSScriptRoot          # ...\KUHTIQ Belege Projekt
 $Daten   = Join-Path $env:LOCALAPPDATA 'KUHTIQ'
-$Log     = Join-Path $PSScriptRoot ('Protokoll ' + $env:COMPUTERNAME + '.txt')
+$Rechner = (($env:COMPUTERNAME -replace '[^\w-]', '') + '')
+$Log     = Join-Path $PSScriptRoot ('Protokoll ' + $Rechner + '.txt')
+$StandDatei = Join-Path $PSScriptRoot ('Letzter Lauf ' + $Rechner + '.txt')
+$StoppDatei = Join-Path $PSScriptRoot ('GESTOPPT ' + $Rechner + '.txt')
+$AbwDatei   = Join-Path $PSScriptRoot ('Abweichungen ' + $Rechner + '.txt')
 $MapDat  = Join-Path $Daten 'od-spiegel.json'
+$StoppDat = Join-Path $Daten 'gestoppt.json'          # maßgeblicher Stoppzustand (lokal, nicht in OneDrive)
+$FehlDat  = Join-Path $Daten 'schluesselfehler.txt'   # Anzahl aufeinanderfolgender Schlüsselfehler
+$ZustDat  = Join-Path $Daten 'zustand.json'           # letzte Sicherungskopie, Abweichungen, gemeldete Warnungen
 $Dtv     = '2 Bereit f' + [char]0x00FC + 'r DATEV'      # "2 Bereit für DATEV" (so unabhängig von der Datei-Kodierung)
+$SchluesselFehlerMax = 3
 
+# Schlüssel und Verbindungslinks nie in Protokolle/Meldungen
+function Sicher([string]$t) { return (($t -replace 'https?://\S+', '<Adresse>') -replace '[A-Za-z0-9_-]{30,}', '<...>') }
 function Log([string]$t) {
-  $z = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' [' + $env:COMPUTERNAME + '] ' + $t
+  $z = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' [' + $Rechner + '] ' + (Sicher $t)
   try {
     Add-Content -LiteralPath $Log -Value $z -Encoding UTF8
     $alle = @(Get-Content -LiteralPath $Log -Encoding UTF8)
     if ($alle.Count -gt 600) { Set-Content -LiteralPath $Log -Value $alle[-500..-1] -Encoding UTF8 }
   } catch { }
 }
+function Stand([string]$t) { try { Set-Content -LiteralPath $StandDatei -Value (Sicher $t) -Encoding UTF8 } catch { } }
+# Einmalige Windows-Meldung (Sprechblase unten rechts). Gelingt sie nicht, steht es trotzdem in Datei, Protokoll und App.
+function Meldung([string]$titel, [string]$text) {
+  try {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $n = New-Object System.Windows.Forms.NotifyIcon
+    $n.Icon = [System.Drawing.SystemIcons]::Warning
+    $n.Visible = $true
+    $n.ShowBalloonTip(30000, $titel, (Sicher $text), [System.Windows.Forms.ToolTipIcon]::Warning)
+    Start-Sleep -Seconds 10
+    $n.Dispose()
+  } catch { Log ('Windows-Meldung nicht moeglich: ' + $_.Exception.Message) }
+}
+function JsonLesen([string]$f) { if (Test-Path -LiteralPath $f) { try { return (Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { } } return $null }
+function JsonSchreiben([string]$f, $o) { ($o | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath $f -Encoding UTF8 }
 
 function Verbindung {
   $f = Join-Path $Daten 'verbindung.dat'
@@ -32,13 +68,34 @@ function Verbindung {
   return @{ url = 'https://script.google.com/macros/s/' + $t.Substring(0, $i) + '/exec'; key = $t.Substring($i + 1) }
 }
 
+# Nur die Antwort "Falscher Schlüssel" zählt für den Stopp (erkennbar an der Kennung SCHLUESSELFEHLER)
 function Srv([string]$cmd, [hashtable]$mehr) {
-  $b = @{ key = $script:V.key; cmd = $cmd }
+  $b = @{ key = $script:V.key; cmd = $cmd; rechner = $Rechner }
   if ($mehr) { foreach ($k in $mehr.Keys) { $b[$k] = $mehr[$k] } }
-  $bytes = [Text.Encoding]::UTF8.GetBytes(($b | ConvertTo-Json -Compress))
+  $bytes = [Text.Encoding]::UTF8.GetBytes(($b | ConvertTo-Json -Compress -Depth 5))
   $r = Invoke-RestMethod -Uri $script:V.url -Method Post -ContentType 'text/plain; charset=utf-8' -Body $bytes -TimeoutSec 180 -UseBasicParsing
-  if (-not $r.ok) { throw ('Server: ' + $r.err) }
+  if (-not $r.ok) {
+    if ([string]$r.err -match '^Falscher Schl') { throw 'SCHLUESSELFEHLER Server: Falscher Schluessel' }
+    throw ('Server: ' + $r.err)
+  }
   return $r
+}
+function Stoppen {
+  $seit = Get-Date -Format 'dd.MM.yyyy HH:mm'
+  JsonSchreiben $StoppDat @{ seit = (Get-Date).ToString('o'); grund = 'Falscher Schluessel (' + $SchluesselFehlerMax + 'x nacheinander)' }
+  StoppAnzeigen $seit
+  Log ('GESTOPPT: Server lehnt den Schluessel dieses Rechners ' + $SchluesselFehlerMax + 'x nacheinander ab. Keine weiteren Anfragen bis "Einrichten.cmd" oder "Wieder starten.cmd".')
+  Meldung 'KUHTIQ Automatik gestoppt' ('Der Server lehnt den Schluessel dieses Rechners ab. Im Projektordner "Automatik > Einrichten.cmd" ausfuehren.')
+}
+function StoppAnzeigen([string]$seit) {
+  $txt = @(
+    ('GESTOPPT seit ' + $seit + ' - der Server lehnt den Schluessel dieses Rechners ab (' + $SchluesselFehlerMax + ' Versuche nacheinander).'),
+    'Abhilfe: in diesem Ordner "Einrichten.cmd" ausfuehren und den Geraete-Link aus der App einfuegen (Einstellungen > Abgleich > Link kopieren).',
+    'War der Schluessel doch richtig (z. B. Stoerung bei Google): "Wieder starten.cmd" ausfuehren.',
+    ('Rechner: ' + $Rechner)
+  ) -join "`r`n"
+  try { if (-not (Test-Path -LiteralPath $StoppDatei) -or ((Get-Content -LiteralPath $StoppDatei -Raw -Encoding UTF8).Trim() -ne $txt.Trim())) { Set-Content -LiteralPath $StoppDatei -Value $txt -Encoding UTF8 } } catch { }
+  Stand ((Get-Date -Format 'dd.MM.yyyy HH:mm') + ' - GESTOPPT seit ' + $seit + ' (falscher Schluessel) - "Einrichten.cmd" ausfuehren')
 }
 
 # gleiche Regeln wie die App (js/eingang.js › einPfad)
@@ -75,18 +132,120 @@ function Papierkorb([string]$rel) {
     Log ('verschoben/ersetzt, alte Kopie in den Papierkorb: ' + $rel)
   }
 }
+function Sha256Datei([string]$f) { return (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower() }
+function Md5Datei([string]$f) { return (Get-FileHash -LiteralPath $f -Algorithm MD5).Hash.ToLower() }
+
+# M-A04: neueste Tagessicherung des Servers nach OneDrive kopieren und prüfen; danach Drive <-> OneDrive vergleichen; M-A07: aufräumen
+function SicherungKopieren($zustand, $map, $lokal) {
+  $name = [string]$zustand.manifest
+  if (-not $name -or $name -notmatch '^Tag \d{4}-\d{2}-\d{2}$') { return }
+  $basis = Join-Path $Projekt 'Sicherungen\Server'
+  $ziel = Join-Path $basis $name
+  if (Test-Path -LiteralPath (Join-Path $ziel 'manifest.json')) { return }   # schon kopiert
+  $s = Srv 'sicherungHolen' $null
+  if ($s.keine -or [string]$s.ordner -ne $name) { return }
+  $tmp = $ziel + '.laden'
+  if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+  New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+  foreach ($d in $s.dateien) {
+    $n = Sauber ([string]$d.name); if (-not $n) { continue }
+    [IO.File]::WriteAllBytes((Join-Path $tmp $n), [Convert]::FromBase64String([string]$d.b64))
+  }
+  $m = Get-Content -LiteralPath (Join-Path $tmp 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+  $falsch = @()
+  foreach ($d in $m.dateien) {
+    if ($d.fehlt) { continue }
+    $f = Join-Path $tmp ([string]$d.name)
+    if (-not (Test-Path -LiteralPath $f)) { $falsch += ([string]$d.name + ' fehlt') }
+    elseif ((Sha256Datei $f) -ne [string]$d.sha256) { $falsch += ([string]$d.name + ' Pruefsumme abweichend') }
+  }
+  if ($falsch.Count) {
+    Log ('FEHLER Tagessicherung ' + $name + ': ' + ($falsch -join '; ') + ' - Kopie verworfen')
+    Remove-Item -LiteralPath $tmp -Recurse -Force
+    throw ('Tagessicherung ' + $name + ' passt nicht zum Manifest')
+  }
+  if (Test-Path -LiteralPath $ziel) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($ziel, 'OnlyErrorDialogs', 'SendToRecycleBin') }
+  Move-Item -LiteralPath $tmp -Destination $ziel
+  Log ('Tagessicherung kopiert und geprueft: Sicherungen\Server\' + $name)
+  $lokal.sicherung = $name.Substring(4)
+
+  # Drive <-> OneDrive: Belegdateien gegen MD5 aus dem Register (nur Änderungserkennung)
+  $abw = @()
+  foreach ($b in $m.belegdateien) {
+    if (-not $b.md5_aenderungserkennung) { continue }
+    $id = [string]$b.id
+    if (-not $map.ContainsKey($id) -or -not $map[$id]) { continue }
+    $f = Voll $map[$id]
+    if ((Test-Path -LiteralPath $f -PathType Leaf) -and ((Md5Datei $f) -ne [string]$b.md5_aenderungserkennung)) { $abw += $map[$id] }
+  }
+  $lokal.abweichungen = $abw.Count
+  if ($abw.Count) {
+    $kopf = 'Diese Belegdateien im OneDrive-Ordner unterscheiden sich von Google Drive (MD5, Stand ' + $name + '). Bitte pruefen - nichts wurde geaendert oder geloescht.'
+    Set-Content -LiteralPath $AbwDatei -Value ((@($kopf, '') + ($abw | Sort-Object)) -join "`r`n") -Encoding UTF8
+    Log ('Abweichungen Drive <-> OneDrive: ' + $abw.Count + ' (siehe "Abweichungen ' + $Rechner + '.txt")')
+  } elseif (Test-Path -LiteralPath $AbwDatei) { Remove-Item -LiteralPath $AbwDatei }
+
+  # Aufbewahrung: die letzten 30 + die erste jedes Monats; nur Ordner "Tag JJJJ-MM-TT"
+  $tage = @(Get-ChildItem -LiteralPath $basis -Directory | Where-Object { $_.Name -match '^Tag \d{4}-\d{2}-\d{2}$' } | Sort-Object Name -Descending)
+  if ($tage.Count -gt 30 -and $tage[0].Name -eq $name) {
+    $erster = @{}
+    foreach ($t in $tage) { $mo = $t.Name.Substring(4, 7); if (-not $erster.ContainsKey($mo) -or $t.Name -lt $erster[$mo]) { $erster[$mo] = $t.Name } }
+    foreach ($t in $tage[30..($tage.Count - 1)]) {
+      if ($erster[$t.Name.Substring(4, 7)] -eq $t.Name) { continue }
+      [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($t.FullName, 'OnlyErrorDialogs', 'SendToRecycleBin')
+      Log ('alte Tagessicherung in den Papierkorb: Sicherungen\Server\' + $t.Name)
+    }
+  }
+}
+
+# M-A05: Wächter über die Server-Routinen (unabhängig vom Server, anderer Rechner)
+function Alter([string]$iso) { try { return ((Get-Date) - [datetime]::Parse($iso, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime()).TotalMinutes } catch { return $null } }
+function Waechter($z) {
+  $w = @()
+  $s = $z.lauf.sammeln; $a = if ($s) { Alter ([string]$s.zeit) } else { $null }
+  if (-not $s -or $null -eq $a) { $w += 'Server: kein Lebenszeichen vom Einsammeln' }
+  elseif (-not $s.ok) { $w += 'Server: Einsammeln mit Fehler' }
+  elseif ($a -gt 120) { $w += ('Server: Einsammeln seit ' + [math]::Round($a) + ' Min. ohne Lauf') }
+  $t = $z.lauf.taeglich; $a = if ($t) { Alter ([string]$t.zeit) } else { $null }
+  if ($t -and $null -ne $a -and $a -gt 3000) { $w += ('Server: 7-Uhr-Routine seit ' + [math]::Round($a / 60) + ' Std. ohne Lauf') }
+  elseif ($t -and -not $t.ok) { $w += 'Server: 7-Uhr-Routine mit Fehler' }
+  return ($w -join '; ')
+}
 
 $mutex = New-Object Threading.Mutex($false, 'Local\KUHTIQ-OneDrive-Ablage')
 if (-not $mutex.WaitOne(0)) { exit 0 }   # läuft schon
 try {
   New-Item -ItemType Directory -Force -Path $Daten | Out-Null
+  # Gestoppt? Dann den Server nicht mehr fragen, nur den Stopp sichtbar halten.
+  $st = JsonLesen $StoppDat
+  if ($st) {
+    $seit = '?'
+    try { $seit = ([datetime]::Parse([string]$st.seit, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)).ToLocalTime().ToString('dd.MM.yyyy HH:mm') } catch { }
+    StoppAnzeigen $seit
+    exit 0
+  }
+  $lokal = @{ sicherung = ''; abweichungen = 0; warnungTag = '' }
+  $z0 = JsonLesen $ZustDat
+  if ($z0) { foreach ($p in $z0.PSObject.Properties) { $lokal[$p.Name] = $p.Value } }
+
   $script:V = Verbindung
   $map = @{}
   if (Test-Path -LiteralPath $MapDat) {
     $o = Get-Content -LiteralPath $MapDat -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($o) { foreach ($p in $o.PSObject.Properties) { $map[$p.Name] = [string]$p.Value } }
   }
-  $liste = @((Srv 'eingang' $null).liste)
+  $liste = $null
+  try { $liste = @((Srv 'eingang' $null).liste) }
+  catch { if ($_.Exception.Message -notlike 'SCHLUESSELFEHLER*') { throw } }   # Netz-/Google-Fehler: normal weiter oben protokollieren, zählen nicht
+  if ($null -eq $liste) {
+    $n = 1; if (Test-Path -LiteralPath $FehlDat) { $n = 1 + [int]((Get-Content -LiteralPath $FehlDat -Raw).Trim()) }
+    Set-Content -LiteralPath $FehlDat -Value $n
+    Log ('FEHLER: Server lehnt den Schluessel ab (' + $n + ' von ' + $SchluesselFehlerMax + ' bis zum Stopp)')
+    if ($n -ge $SchluesselFehlerMax) { Stoppen } else { Stand ((Get-Date -Format 'dd.MM.yyyy HH:mm') + ' - FEHLER: falscher Schluessel (' + $n + ' von ' + $SchluesselFehlerMax + ' bis zum Stopp)') }
+    exit 0
+  }
+  if (Test-Path -LiteralPath $FehlDat) { Remove-Item -LiteralPath $FehlDat }   # Schlüssel gilt → Zähler zurück
+
   $n = 0; $fehler = 0; $soll = @{}
   foreach ($e in $liste) {
     $p = Pfad $e
@@ -132,9 +291,31 @@ try {
     if ($bisher -ne $neu.Trim()) { Set-Content -LiteralPath $txt -Value $neu -Encoding UTF8 }
   } elseif (Test-Path -LiteralPath $txt) { Remove-Item -LiteralPath $txt }
 
+  # Ab Version 2: Wächter, Tagessicherung, Lebenszeichen (Server ab v24; ältere Server antworten "Unbekannter Befehl" → übersprungen)
+  $warnung = ''
+  $z = $null
+  try { $z = (Srv 'systemzustand' $null).zustand } catch { if ($_.Exception.Message -notmatch 'Unbekannter Befehl') { $fehler++; Log ('FEHLER Systemzustand: ' + $_.Exception.Message) } }
+  if ($z) {
+    $warnung = Waechter $z
+    $heute = Get-Date -Format 'yyyy-MM-dd'
+    if ($warnung) {
+      Log ('WARNUNG ' + $warnung)
+      if ([string]$lokal.warnungTag -ne $heute) { $lokal.warnungTag = $heute; Meldung 'KUHTIQ Server-Warnung' $warnung }
+    }
+    try { SicherungKopieren $z $map $lokal } catch { $fehler++; Log ('FEHLER Tagessicherung: ' + $_.Exception.Message) }
+  }
+  JsonSchreiben $ZustDat $lokal
+
   if ($n -or $fehler) { Log ('Lauf fertig: ' + $n + ' abgelegt, ' + $fehler + ' Fehler, ' + $liste.Count + ' Belege auf dem Server') }
   $stand = (Get-Date -Format 'dd.MM.yyyy HH:mm') + ' - ' + $liste.Count + ' Belege geprueft, ' + $n + ' neu abgelegt, ' + $fehler + ' Fehler, ' + $fremd.Count + ' nicht zugeordnet'
-  Set-Content -LiteralPath (Join-Path $PSScriptRoot ('Letzter Lauf ' + $env:COMPUTERNAME + '.txt')) -Value $stand -Encoding UTF8
+  if ($lokal.sicherung) { $stand += ', Sicherung ' + $lokal.sicherung }
+  if ([int]$lokal.abweichungen) { $stand += ', ' + $lokal.abweichungen + ' Abweichungen Drive/OneDrive' }
+  if ($warnung) { $stand += ' - WARNUNG: ' + $warnung }
+  Stand $stand
+  if ($z) {
+    try { Srv 'lebenszeichen' @{ ergebnis = @{ ok = ($fehler -eq 0); belege = $liste.Count; abgelegt = $n; fehler = $fehler; abweichungen = [int]$lokal.abweichungen; sicherung = [string]$lokal.sicherung; skript = $SkriptVersion; warnung = $warnung } } | Out-Null }
+    catch { Log ('FEHLER Lebenszeichen: ' + $_.Exception.Message) }
+  }
 }
-catch { Log ('FEHLER: ' + $_.Exception.Message) }
+catch { Log ('FEHLER: ' + $_.Exception.Message) ; Stand ((Get-Date -Format 'dd.MM.yyyy HH:mm') + ' - FEHLER: ' + $_.Exception.Message) }
 finally { $mutex.ReleaseMutex() }

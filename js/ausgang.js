@@ -195,7 +195,7 @@ function artikelForm(a) {
 
 // ---------- Einstellungen ----------
 function viewSettings() {
-  setTimeout(speicherAnzeigen, 0); setTimeout(datevEinstellungenZeigen, 0);
+  setTimeout(speicherAnzeigen, 0); setTimeout(datevEinstellungenZeigen, 0); setTimeout(() => systemZeigen(false), 0);
   const s = S(), F = s.firma, n = s.nummern, t = s.texte;
   const f = (path, lab, val, cls = '') => `<div class="${cls}"><label>${lab}</label><input data-s="${path}" value="${esc(val)}"></div>`;
   return `<h1>Einstellungen</h1>
@@ -212,6 +212,7 @@ function viewSettings() {
   </div>
   ${syncSettingsHtml()}
   ${srvOk() ? einSettingsHtml() + zahlSettingsHtml() + '<div id="datevbox"></div>' : ''}
+  <div id="systembox"></div>
   <h2>Firma &amp; Briefpapier</h2><div class="card grid g3">
     ${f('firma.name', 'Firmenname', F.name)}${f('firma.strasse', 'Straße', F.strasse)}${f('firma.plzOrt', 'PLZ Ort', F.plzOrt)}
     ${f('firma.gf', 'Geschäftsführer', F.gf)}${f('firma.registergericht', 'Registergericht', F.registergericht)}${f('firma.hrb', 'Handelsregister', F.hrb)}

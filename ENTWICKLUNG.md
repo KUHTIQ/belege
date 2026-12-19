@@ -12,6 +12,8 @@ Kein Framework, kein Build-Schritt. Die App sind einfache Dateien, die GitHub Pa
 | `js/kontoabgleich.js` | Kontoabgleich (CSV bleibt im Browser) |
 | `js/zahlen.js` | Zu zahlen, SEPA-Datei |
 | `js/datev.js` | DATEV Upload Mail, Wochenabschluss (erst sichtbar, wenn der Server v13 meldet) |
+| `js/system.js` | Systemzustand (Lebenszeichen als Ampel, gestoppte Windows-Rechner, Manifest-Prüfung; ab 1.34.0, braucht Server v24) |
+| `automatik/` | Windows-Automatik (OneDrive-Ablage, Wächter, Sicherungskopie, Stopp bei falschem Schlüssel). Wird beim Veröffentlichen in den Projektordner `KUHTIQ Belege Projekt\Automatik` kopiert – nicht von der App geladen |
 | `js/theme.js` | Wahl hell/dunkel vor dem ersten Zeichnen (ausgelagert wegen Content-Security-Policy) |
 | `js/ausgang.js` | Ausgangsbelege, Kunden, Artikel, Einstellungen, Zahlungen, E-Mail, Übersicht |
 | `js/ereignisse.js` | Eingabe- und Klick-Ereignisse |
@@ -41,6 +43,7 @@ Erst hier den Funktionsbereich bestimmen, dann nur diese Dateien/Funktionen und 
 | Start, Update | `js/start.js`, `sw.js` (`CACHE`, `FILES`) | Service Worker, `controllerchange` | regression 1–2 | 2 (Cache hochzählen allein: 1) |
 | Darstellung | `styles.css` (Variablen oben), `js/theme.js`, `index.html` | CSP in `index.html` | regression 6 | 1 |
 | Server | `server/server.gs`: `doPost` (Befehle), `sammeln`, `taeglich`, `mail`, `datevSenden` | Google Drive/Gmail; Einspielen nur durch Kai-Freigabe | korrektur, sicherheit, paket_a (über `gs_attrappe.js`) | 2 |
+| Sicherung, Systemzustand, Aufräumen, Fehlversuche (ab v24) | `server/server.gs`: `tagesSicherungVoll`, `sicherungenPruefen`, `sicherungHolen`, `tagSicherungenAufraeumen`, `sperrenAufraeumen`, `laufMerken`, `systemzustand`, `winLebenszeichen`, `fehlversuch`; `js/system.js`; `js/kern.js`: `sicherungenAufraeumen`; `automatik/onedrive-ablage.ps1` | Eigenschaften `lauf:*`, `manifest:*`, `fehlwarn:*`; Drive „Sicherungen Server/Tag JJJJ-MM-TT“; OneDrive `Sicherungen\Server\…`, `Automatik\GESTOPPT <RECHNER>.txt` | paket_a2 (B1–B10) | 2 |
 
 ## Arbeitsregeln (verbindlich seit 15.12.2026)
 - **Spur 1 – Schnellkorrektur:** nur Rechtschreibung, Beschriftung, Darstellung, Layout, kleine Bedienung ohne Wirkung auf Daten oder Geschäftslogik. Auftrag von Kai → gezielte Änderung → volle Regression → Version dokumentieren → nach Veröffentlichung live prüfen. Keine vorherige Gegenprüfung.

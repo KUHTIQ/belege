@@ -33,7 +33,19 @@ const IGNORIEREN_STD = ['ionos'];
 const FEHLERDATEI = 'Fehlerprotokoll.txt';
 const MAILPROTOKOLL = 'Mailprotokoll.txt';
 const SICHERUNGEN = 'Sicherungen Server';
-const VERSION = 23;
+const VERSION = 24;
+// Ab v24 (Paket A Teil 2): Tagessicherung mit verkettetem Manifest (M-A04), Lebenszeichen/Systemzustand (M-A05),
+// Aufräumen alter Tagessperren und Sicherungen (M-A07), Laufzeiten je Routine (M-A08), Fehlversuche im echten Stundenfenster (M-A10).
+const APPDATEI = 'kuhtiq-daten.json';  // Datenstand der App (wie in der App: DATAFILE)
+const TAG_PRAEFIX = 'Tag ';           // „Sicherungen Server/Tag JJJJ-MM-TT“ = Tagessicherung mit manifest.json
+const TAG_BEHALTEN = 30;              // 30 Tagessicherungen + die erste jedes Monats dauerhaft
+const SPERREN_TAGE = 60;              // Tagessperren älter als 60 Tage werden gelöscht
+const SPERRE_RE = /^(?:zaehl:[\w-]+:|freitag:|dringend:|kal:|fehlwarn:)(\d{4}-\d{2}-\d{2})$/; // NUR diese Eigenschaften sind reine Tagessperren
+const FLUECHTIG_RE = /^(?:zaehl:|freitag:|dringend:|kal:|sich:|lauf:|fehlwarn:|manifest:)/; // nicht in die Einstellungs-Sicherung
+const FEHL_SCHWELLE = 25;             // Fehlversuche je Stunde bis zur Warnung
+const FEHL_FENSTER_MS = 3600000;      // echtes Stundenfenster (Zeitstempel je Fehlversuch)
+const FEHL_MAILS_MAX = 5;             // höchstens so viele Warnmails je Tag (erste sofort, danach nur neue auffällige Ereignisse)
+const WIN_MAX = 10;                   // höchstens so viele Windows-Rechner im Systemzustand
 const MAIL_TAGESLIMIT = 30;         // Versand von Rechnungen/Angeboten an Kunden je Tag
 const DATEV_TAGESLIMIT = 150;       // Versand an DATEV Upload Mail je Tag
 const DATEV_ABSENDER = 'operator@' + DOMAIN; // ab v17 (vorher vertrieb@); Kundenbelege gehen weiter von vertrieb@
@@ -64,7 +76,7 @@ function doGet() { return ContentService.createTextOutput('KUHTIQ Operator Serve
 function doPost(e) {
   let r;
   try { r = JSON.parse(e.postData.contents); } catch (x) { return aus({ ok: false, err: 'Ungültige Anfrage' }); }
-  if (!r || typeof r !== 'object' || !schluesselOk(r.key)) { fehlversuch(r && r.cmd); return aus({ ok: false, err: 'Falscher Schlüssel' }); }
+  if (!r || typeof r !== 'object' || !schluesselOk(r.key)) { fehlversuch(r && r.cmd, r && r.rechner); return aus({ ok: false, err: 'Falscher Schlüssel' }); }
   // Ab v20: Nur-Lesen-Befehle warten nicht auf die Sperre (sonst stehen Knöpfe in der App hinter dem minütlichen Abgleich und dem Einsammeln an).
   try {
     if (r.cmd === 'ping') return aus({ ok: true, konto: Session.getEffectiveUser().getEmail(), version: VERSION });
@@ -73,6 +85,11 @@ function doPost(e) {
     if (r.cmd === 'gibts') { pfadPruefen(r.pfad, 'pdf'); return aus({ ok: true, ja: !!datei(r.pfad) }); }
     if (r.cmd === 'eingang') return aus({ ok: true, liste: vorschlaege(register()), ab: abDatum(), ignorieren: ignorierListe(), fehlend: fehlendListe() });
     if (r.cmd === 'fehlend' && !r.neu && !r.setzen && !r.loeschen) return aus({ ok: true, liste: fehlendListe() });
+    // Ab v24: Systemzustand (nur Lesen), Lebenszeichen der Windows-Automatik, Tagessicherung für die OneDrive-Kopie, Manifest-Prüfung
+    if (r.cmd === 'systemzustand') return aus({ ok: true, zustand: systemzustand() });
+    if (r.cmd === 'lebenszeichen') { winLebenszeichen(r); return aus({ ok: true }); }
+    if (r.cmd === 'sicherungHolen') return aus(Object.assign({ ok: true }, sicherungHolen()));
+    if (r.cmd === 'sicherungPruefen') return aus({ ok: true, ergebnis: sicherungenPruefen(Number(r.tage) || 14) });
   } catch (x) {
     fehlerMerken('Befehl ' + r.cmd, x);
     return aus({ ok: false, err: String((x && x.message) || x) });
@@ -105,7 +122,7 @@ function doPost(e) {
     if (r.cmd === 'ignorieren') { if (r.liste) PropertiesService.getScriptProperties().setProperty('ignorieren', JSON.stringify(r.liste.map(x => String(x).toLowerCase().trim()).filter(Boolean))); return aus({ ok: true, ignorieren: ignorierListe() }); }
     if (r.cmd === 'zahlungSetzen') return aus({ ok: true, eintrag: zahlungSetzen(r), liste: r.knapp ? undefined : register() });
     if (r.cmd === 'eingangAnalyse') { const l = register(), e2 = l.find(x => x.id === r.id); if (!e2) throw new Error('Beleg nicht gefunden'); analysieren(e2, true); registerSpeichern(l); return aus({ ok: true, eintrag: e2, liste: l }); }
-    if (r.cmd === 'zahlEinstellungen') { const P = PropertiesService.getScriptProperties(); if (r.zahltag !== undefined) P.setProperty('zahltag', String(r.zahltag)); if (r.kalender !== undefined) P.setProperty('kalender', r.kalender ? '1' : '0'); if (r.zahlmail !== undefined) P.setProperty('zahlmail', r.zahlmail ? '1' : '0'); if (r.jetzt) taeglich(); return aus({ ok: true, zahltag: zahltag() }); }
+    if (r.cmd === 'zahlEinstellungen') { const P = PropertiesService.getScriptProperties(); if (r.zahltag !== undefined) P.setProperty('zahltag', String(r.zahltag)); if (r.kalender !== undefined) P.setProperty('kalender', r.kalender ? '1' : '0'); if (r.zahlmail !== undefined) P.setProperty('zahlmail', r.zahlmail ? '1' : '0'); if (r.jetzt) taeglichKern(); return aus({ ok: true, zahltag: zahltag() }); }
     if (r.cmd === 'lieferantenKorrigieren') return aus({ ok: true, geaendert: lieferantenKorrigieren(), liste: register() });
     if (r.cmd === 'datevEinstellungen') return aus(Object.assign({ ok: true }, datevEinstellungen(r)));
     if (r.cmd === 'datevSenden') { const erg = datevSenden(r.ids || [], !!r.erneut); return aus({ ok: true, ergebnis: erg, liste: vorschlaege(register()) }); }
@@ -141,17 +158,52 @@ function schluesselOk(k) {
   for (let i = 0; i < SCHLUESSEL.length; i++) d |= SCHLUESSEL.charCodeAt(i) ^ (k.charCodeAt(i % Math.max(1, k.length)) || 0);
   return d === 0;
 }
-// Fehlversuche zählen und protokollieren; bei vielen Fehlversuchen Warnmail an das eigene Konto (höchstens 1× je Stunde).
+// Fehlversuche zählen und protokollieren; bei vielen Fehlversuchen Warnmail an das eigene Konto.
 // Der Schlüssel hat ~140 Bit – Durchprobieren ist aussichtslos; die Zählung dient der Erkennung.
-function fehlversuch(cmd) {
+// Ab v24 (M-A10): echtes Stundenfenster (Zeitstempel je Fehlversuch statt eines Zählers, dessen Ablauf sich bei jedem Fehlversuch verlängerte).
+// Erste Warnung sofort bei Erreichen der Schwelle; danach am selben Tag nur bei neuem Befehl, neuer (angegebener) Quelle oder deutlichem Anstieg,
+// höchstens FEHL_MAILS_MAX je Tag. Der Rechnername kommt aus einer NICHT geprüften Anfrage und gilt nur als „angegeben“.
+function fehlBereinigen(s, n) { return String(s || '').replace(/[^\w-]/g, '').slice(0, n); }
+function eindeutig(l) { return l.filter((x, i) => l.indexOf(x) === i); }
+function fehlStand() {
+  let l = []; try { l = JSON.parse(CacheService.getScriptCache().get('fehl:zeiten') || '[]'); } catch (x) { l = []; }
+  const g = Date.now() - FEHL_FENSTER_MS; l = (Array.isArray(l) ? l : []).filter(z => Array.isArray(z) && z[0] >= g);
+  return { liste: l, n: l.length, erster: l.length ? new Date(l[0][0]).toISOString() : null, letzter: l.length ? new Date(l[l.length - 1][0]).toISOString() : null };
+}
+function fehlversuch(cmd, rechner) {
   try {
-    const c = CacheService.getScriptCache(), n = Number(c.get('fehl:n') || 0) + 1;
-    c.put('fehl:n', String(n), 3600);
-    fehlerMerken('Zugriff', 'Anfrage mit falschem Schlüssel (Befehl ' + String(cmd).replace(/[^\w-]/g, '').slice(0, 30) + ', ' + n + ' in der letzten Stunde)', true);
-    if (n >= 25 && !c.get('fehl:warn')) {
-      c.put('fehl:warn', '1', 3600);
-      systemMail('Warnung: viele Zugriffe mit falschem Schlüssel – KUHTIQ Operator', 'Der Server hat in der letzten Stunde ' + n + ' Anfragen mit falschem Schlüssel bekommen.\n\nDas ist harmlos, solange der Schlüssel geheim ist. Bei Verdacht: in der App unter Einstellungen › Abgleich einen neuen Server-Code erzeugen und einspielen (Schlüssel wechseln).');
+    const c = CacheService.getScriptCache(), befehl = fehlBereinigen(cmd, 30) || '-', quelle = fehlBereinigen(rechner, 40);
+    const s = fehlStand(); s.liste.push([Date.now(), befehl, quelle]);
+    const l = s.liste.slice(-400), n = l.length;
+    c.put('fehl:zeiten', JSON.stringify(l), 21600);
+    fehlerMerken('Zugriff', 'Anfrage mit falschem Schlüssel (Befehl ' + befehl + (quelle ? ', Rechner angegeben: ' + quelle : '') + ', ' + n + ' in der letzten Stunde)', true);
+    if (n < FEHL_SCHWELLE) return;
+    const P = PropertiesService.getScriptProperties(), k = 'fehlwarn:' + heute();
+    let w = null; try { w = JSON.parse(P.getProperty(k) || 'null'); } catch (x) { w = null; }
+    const befehle = eindeutig(l.map(z => z[1])), quellen = eindeutig(l.map(z => z[2]).filter(Boolean));
+    let grund = '';
+    if (!w) grund = 'Schwelle erreicht';
+    else {
+      const nb = befehle.filter(b => w.befehle.indexOf(b) < 0), nq = quellen.filter(q => w.quellen.indexOf(q) < 0);
+      if (nb.length) grund = 'neuer Befehl: ' + nb.join(', ');
+      else if (nq.length) grund = 'neue Quelle (angegeben, nicht geprüft): ' + nq.join(', ');
+      else if (n >= 2 * w.n) grund = 'deutlicher Anstieg (' + w.n + ' → ' + n + ' je Stunde)';
     }
+    if (!grund) return; // gleichartige Wiederholung → gebündelt (steht im Fehlerprotokoll)
+    const mails = (w ? w.mails : 0) + 1;
+    P.setProperty(k, JSON.stringify({ n: Math.max(n, w ? w.n : 0), befehle: eindeutig((w ? w.befehle : []).concat(befehle)), quellen: eindeutig((w ? w.quellen : []).concat(quellen)), mails: mails }));
+    if (mails > FEHL_MAILS_MAX) return;
+    const zeit = iso => Utilities.formatDate(new Date(iso), 'Europe/Berlin', 'dd.MM.yyyy HH:mm');
+    const zaehle = (i, x) => l.filter(z => z[i] === x).length;
+    systemMail('Warnung: Zugriffe mit falschem Schlüssel – KUHTIQ Operator',
+      'Der Server hat in der letzten Stunde ' + n + ' Anfragen mit falschem Schlüssel bekommen (Anlass dieser Meldung: ' + grund + ').\n\n' +
+      'Zeitraum: ' + zeit(l[0][0]) + ' bis ' + zeit(l[n - 1][0]) + '\n' +
+      'Befehle: ' + befehle.map(b => b + ' (' + zaehle(1, b) + ')').join(', ') + '\n' +
+      'Rechner (nur angegeben, nicht geprüft): ' + (quellen.length ? quellen.map(q => q + ' (' + zaehle(2, q) + ')').join(', ') : 'keine Angabe') + '\n\n' +
+      'Häufigste Ursache: eine eigene Windows-Automatik läuft nach einem Schlüsselwechsel noch mit dem alten Schlüssel. Abhilfe: auf jedem Rechner im Projektordner „Automatik › Einrichten.cmd“ ausführen.\n' +
+      'Ab Windows-Automatik 2 stoppt der Rechner nach 3 Fehlversuchen selbst und legt „Automatik › GESTOPPT <Rechner>.txt“ an.\n\n' +
+      'Weitere gleichartige Zugriffe werden heute gebündelt (Fehlerprotokoll); neu auffällige Ereignisse werden weiter gemeldet' + (mails === FEHL_MAILS_MAX ? ' – dies war die letzte Warnmail für heute.' : '.') + '\n' +
+      'Bei Verdacht auf einen fremden Zugriff: Schlüssel wechseln.');
   } catch (x) { }
 }
 // Pfade: nur Namen (keine leeren, keine Steuerzeichen, keine Schrägstriche).
@@ -282,7 +334,37 @@ let REG_MERK = null; // Register einmal je Aufruf lesen
 function register() { if (REG_MERK) return JSON.parse(JSON.stringify(REG_MERK)); const f = datei([...EIN, 'register.json']); REG_MERK = f ? JSON.parse(f.getBlob().getDataAsString('UTF-8')) : []; return JSON.parse(JSON.stringify(REG_MERK)); }
 function registerSpeichern(l) { const t = JSON.stringify(l); schreiben([...EIN, 'register.json'], Utilities.newBlob(t, 'application/json', 'register.json'), t); REG_MERK = JSON.parse(t); }
 function sammeln() { const lock = LockService.getScriptLock(), T0 = Date.now(); if (!lock.tryLock(60000)) return; try { // ab v20: Nachzügler-Arbeit nur, solange der Lauf kurz ist (die App wartet sonst auf die Sperre)
-   sammelnIntern(true); if (laufzeit() < 150000) { try { gmailNachholen(15); } catch (x) { fehlerMerken('Gmail nachholen', x, true); } } if (laufzeit() < 180000) { try { privatAufraeumen(30); } catch (x) { fehlerMerken('Privat aufräumen', x, true); } } if (!zeitKnapp()) nachtraegeOrdner(); if (Date.now() - T0 < 20000) analyseNachholen(4); if (Date.now() - T0 < 25000) md5Nachholen(null, 25); } catch (x) { fehlerMerken('Einsammeln', x); throw x; } finally { lock.releaseLock(); } }
+   const neu = sammelnIntern(true); if (laufzeit() < 150000) { try { gmailNachholen(15); } catch (x) { fehlerMerken('Gmail nachholen', x, true); } } if (laufzeit() < 180000) { try { privatAufraeumen(30); } catch (x) { fehlerMerken('Privat aufräumen', x, true); } } if (!zeitKnapp()) nachtraegeOrdner(); if (Date.now() - T0 < 20000) analyseNachholen(4); if (Date.now() - T0 < 25000) md5Nachholen(null, 25);
+   laufMerken('sammeln', T0, true, { neu: Number(neu) || 0, zeitgrenze: zeitKnapp() }); } catch (x) { laufMerken('sammeln', T0, false, { fehler: kurz(x) }); fehlerMerken('Einsammeln', x); throw x; } finally { lock.releaseLock(); } }
+// ---------- Lebenszeichen und Systemzustand (ab v24, M-A05/M-A08) ----------
+// Jede Routine hinterlegt am Ende „lauf:<name>“ = Zeit, ok, Dauer (ms) und kurze Kennzahlen – nie Inhalte, nie Schlüssel.
+function kurz(x) { return String((x && x.message) || x).replace(/\s+/g, ' ').slice(0, 160); }
+function laufMerken(name, t0, ok, info) {
+  try { PropertiesService.getScriptProperties().setProperty('lauf:' + name, JSON.stringify(Object.assign({ zeit: new Date().toISOString(), ok: !!ok, dauer: Date.now() - t0 }, info || {}))); } catch (x) { }
+}
+// Rückmeldung der Windows-Automatik (Rechnername = Angabe des Rechners, nicht geprüft; Anfrage selbst ist mit Schlüssel geprüft).
+function winLebenszeichen(r) {
+  const rn = fehlBereinigen(r.rechner, 40); if (!rn) throw new Error('Rechnername fehlt');
+  const P = PropertiesService.getScriptProperties(), k = 'lauf:win:' + rn;
+  if (P.getProperty(k) === null && Object.keys(P.getProperties()).filter(x => x.indexOf('lauf:win:') === 0).length >= WIN_MAX) throw new Error('Zu viele Rechner');
+  const e = r.ergebnis && typeof r.ergebnis === 'object' ? r.ergebnis : {}, zahl = v => Math.max(0, Math.min(1e6, Math.round(Number(v) || 0)));
+  P.setProperty(k, JSON.stringify({ zeit: new Date().toISOString(), ok: !!e.ok, belege: zahl(e.belege), abgelegt: zahl(e.abgelegt), fehler: zahl(e.fehler), abweichungen: zahl(e.abweichungen), sicherung: fehlBereinigen(e.sicherung, 12), skript: fehlBereinigen(e.skript, 12), warnung: String(e.warnung || '').replace(/[^\w äöüÄÖÜß.,:()-]/g, '').slice(0, 120) }));
+}
+function systemzustand() {
+  const P = PropertiesService.getScriptProperties().getProperties(), lauf = {}, windows = {};
+  Object.keys(P).forEach(k => {
+    if (k.indexOf('lauf:') !== 0) return;
+    let v; try { v = JSON.parse(P[k]); } catch (x) { return; }
+    if (k.indexOf('lauf:win:') === 0) windows[k.slice(9)] = v; else lauf[k.slice(5)] = v;
+  });
+  let fehler24 = null;
+  try {
+    const f = datei([FEHLERDATEI]), grenze = Utilities.formatDate(new Date(Date.now() - 864e5), 'Europe/Berlin', 'yyyy-MM-dd HH:mm:ss');
+    fehler24 = f ? f.getBlob().getDataAsString('UTF-8').split('\n').filter(z => z && z.slice(0, 19) >= grenze && z.indexOf(' | Zugriff | ') < 0).length : 0;
+  } catch (x) { fehler24 = null; }
+  const fv = fehlStand();
+  return { jetzt: new Date().toISOString(), version: VERSION, lauf: lauf, windows: windows, fehler24: fehler24, fehlversuche: { stunde: fv.n, erster: fv.erster, letzter: fv.letzter }, datevFreitag: P['datev:freitag'] === '1', manifest: P['manifest:letzt'] ? P['manifest:letzt'].split('|')[0] : null };
+}
 function sammelnIntern(melden) {
   const liste = register(), bekannt = new Set(liste.map(x => x.msg));
   const kw = '{subject:rechnung subject:invoice subject:receipt subject:quittung subject:beleg subject:bill subject:gutschrift subject:zahlungsbeleg subject:"your order" filename:rechnung filename:invoice filename:receipt filename:quittung}';
@@ -605,7 +687,22 @@ function zahlBetrag(e2) { const z = e2.zahlung || {}; const b = Number(e2.betrag
 function offeneZahlungen() { return register().filter(e2 => (e2.status === 'geprueft' || e2.status === 'hochgeladen') && (e2.art === 'rechnung' || !e2.art) && e2.zahlung && e2.zahlung.status === 'offen'); }
 function geld(n, w) { return Number(n || 0).toFixed(2).replace('.', ',') + (w === 'USD' ? ' $' : ' €'); }
 function ddmm(d) { return d ? d.slice(8, 10) + '.' + d.slice(5, 7) + '.' + d.slice(0, 4) : ''; }
-function taeglich() { try { taeglichIntern(); } catch (x) { fehlerMerken('Tagesroutine 7 Uhr', x); } try { freitagsRoutine(); } catch (x) { fehlerMerken('Freitagsroutine', x); } }
+// 7-Uhr-Auslöser. Ab v24: danach Tagessicherung mit Manifest (M-A04) und Aufräumen (M-A07), je mit Lebenszeichen.
+// „Jetzt ausführen“ aus der App (zahlEinstellungen) ruft nur taeglichKern() – ohne Sicherung/Aufräumen, weil die App dabei die Sperre hält.
+function taeglich() {
+  taeglichKern();
+  const T1 = Date.now();
+  try { const s = tagesSicherungVoll(); const p = s.schon ? null : sicherungenPruefen(7); laufMerken('sicherung', T1, !p || !p.abweichungen.length, Object.assign({}, s, p ? { geprueft: p.geprueft, abweichungen: p.abweichungen.length } : {})); if (p && p.abweichungen.length) fehlerMerken('Sicherung prüfen', p.abweichungen.join('; ')); }
+  catch (x) { laufMerken('sicherung', T1, false, { fehler: kurz(x) }); fehlerMerken('Tagessicherung', x); }
+  const T2 = Date.now();
+  try { laufMerken('aufraeumen', T2, true, { sperren: sperrenAufraeumen() }); } catch (x) { laufMerken('aufraeumen', T2, false, { fehler: kurz(x) }); fehlerMerken('Aufräumen', x); }
+}
+function taeglichKern() {
+  const T0 = Date.now(); let ok = true, fehler = '';
+  try { taeglichIntern(); } catch (x) { ok = false; fehler = kurz(x); fehlerMerken('Tagesroutine 7 Uhr', x); }
+  try { freitagsRoutine(); } catch (x) { ok = false; fehler = fehler || kurz(x); fehlerMerken('Freitagsroutine', x); }
+  laufMerken('taeglich', T0, ok, fehler ? { fehler: fehler } : {});
+}
 function taeglichIntern() {
   const P = PropertiesService.getScriptProperties(), h = heute(), zt = naechsterZahltag(h), folgender = naechsterZahltag(tagPlus(zt, 1));
   const offen = offeneZahlungen();
@@ -893,4 +990,104 @@ function freitagsRoutine() {
     }
   }
   if (wochenmailAn()) { try { wochenmail(false); } catch (x) { fehlerMerken('Wochenmail', x); } }
+}
+
+// ---------- Tagessicherung mit verkettetem Manifest (ab v24, M-A04) ----------
+// Einmal täglich (7-Uhr-Lauf) unter Server-Sperre in EINEM Lauf: App-Daten, Register, fehlende Belege, Einstellungen (ohne Tagessperren;
+// der Schlüssel steht im Code, nicht in den Eigenschaften) + manifest.json in „Sicherungen Server/Tag JJJJ-MM-TT“.
+// Manifest: SHA-256 je Sicherungsdatei (Manipulationsnachweis), MD5 der Belegdateien nur zur Änderungserkennung, Bestandsliste der
+// vergebenen Belegnummern (ohne Kundendaten) und SHA-256 des vorigen Manifests (Verkettung). Schutz gegen Versehen und unbemerkte
+// Einzeländerungen – nicht gegen jemanden mit vollem Zugriff auf das Google-Konto.
+function sha256(bytes) { return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes).map(b => ('0' + (b & 255).toString(16)).slice(-2)).join(''); }
+function einstellungenSicherung() { const P = PropertiesService.getScriptProperties().getProperties(), o = {}; Object.keys(P).sort().forEach(k => { if (!FLUECHTIG_RE.test(k)) o[k] = P[k]; }); return o; }
+function tagOrdner(basis) { const l = [], it = basis.getFolders(); while (it.hasNext()) { const f = it.next(), m = /^Tag (\d{4}-\d{2}-\d{2})$/.exec(f.getName()); if (m) l.push({ f: f, tag: m[1] }); } return l.sort((a, b) => a.tag.localeCompare(b.tag)); }
+function dateiIn(d, n) { const i = d.getFilesByName(n); return i.hasNext() ? i.next() : null; }
+// Schreibsperre der Sicherungsdateien (Drive-Dienst, Inhalt nur lesbar). Gelingt sie nicht, bleibt die Sicherung gültig; das Lebenszeichen sagt es.
+function schreibsperre(ids) { try { ids.forEach(id => Drive.Files.update({ contentRestrictions: [{ readOnly: true, reason: 'KUHTIQ Tagessicherung – nicht ändern' }] }, id)); return true; } catch (x) { return false; } }
+function tagesSicherungVoll() {
+  const P = PropertiesService.getScriptProperties(), h = heute();
+  if (P.getProperty('manifest:tag') === h) return { schon: true, ordner: TAG_PRAEFIX + h };
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(120000)) throw new Error('Server beschäftigt – Tagessicherung beim nächsten 7-Uhr-Lauf');
+  try {
+    REG_MERK = null; FEHL_MERK = null; // frisch lesen
+    const basis = ordner([SICHERUNGEN], true), name0 = TAG_PRAEFIX + h;
+    const alt = basis.getFoldersByName(name0); while (alt.hasNext()) alt.next().setTrashed(true); // abgebrochener Lauf von heute → neu
+    const d = basis.createFolder(name0), dateien = [], ids = [];
+    const ablegen = (n, text, quelle, v) => { const b = Utilities.newBlob(text, 'application/json', n), by = b.getBytes(); ids.push(d.createFile(b).getId()); dateien.push({ name: n, quelle: quelle, bytes: by.length, sha256: sha256(by), ver: v }); };
+    [[APPDATEI, [APPDATEI]], ['register.json', EIN.concat(['register.json'])], [FEHLEND, EIN.concat([FEHLEND])]].forEach(q => {
+      const f = datei(q[1]);
+      if (!f) { dateien.push({ name: q[0], quelle: q[1].join('/'), fehlt: true }); return; }
+      ablegen(q[0], f.getBlob().getDataAsString('UTF-8'), q[1].join('/'), q[1].length === 1 ? ver(q[1]) : null);
+    });
+    ablegen('einstellungen.json', JSON.stringify(einstellungenSicherung(), null, 1), 'Skript-Eigenschaften ohne Tagessperren', null);
+    const belege = register().map(e2 => ({ id: e2.id, datei: e2.dateiname || '', status: e2.status || '', md5_aenderungserkennung: e2.md5 || null }));
+    let nummern = [];
+    try { const a = JSON.parse(datei([APPDATEI]).getBlob().getDataAsString('UTF-8')); nummern = (a.belege || []).filter(b => b && b.nummer).map(b => ({ nummer: String(b.nummer), art: String(b.art || ''), datum: String(b.datum || ''), status: String(b.status || ''), pdf_sha256: (b.ausgestellt && b.ausgestellt.pdf && b.ausgestellt.pdf.sha256) || null })).sort((x, y) => x.nummer.localeCompare(y.nummer)); } catch (x) { nummern = []; }
+    const vor = P.getProperty('manifest:letzt'), teile = vor ? vor.split('|') : null;
+    const m = { schema: 1, erstellt: new Date().toISOString(), tag: h, server: VERSION, vorgaenger: teile ? { ordner: teile[0], sha256: teile[1] } : null, dateien: dateien, belegdateien: belege, nummern: nummern,
+      hinweis: 'sha256 = Manipulationsnachweis der Sicherungsdateien; md5_aenderungserkennung = nur Änderungserkennung der Belegdateien in Drive. Verkettung über das SHA-256 des vorigen Manifests. Schützt nicht gegen jemanden mit vollem Zugriff auf das Google-Konto.' };
+    const mb = Utilities.newBlob(JSON.stringify(m, null, 1), 'application/json', 'manifest.json'), msha = sha256(mb.getBytes());
+    ids.push(d.createFile(mb).getId());
+    P.setProperty('manifest:letzt', name0 + '|' + msha); P.setProperty('manifest:tag', h);
+    const gesperrt = schreibsperre(ids);
+    return { ordner: name0, dateien: dateien.filter(x => !x.fehlt).length, fehlen: dateien.filter(x => x.fehlt).map(x => x.name).join(', '), nummern: nummern.length, schreibsperre: gesperrt, entfernt: tagSicherungenAufraeumen(basis, h) };
+  } finally { lock.releaseLock(); }
+}
+// Aufbewahrung (M-A07): die letzten 30 Tagessicherungen + die erste jedes Monats dauerhaft. Nur, wenn die heutige Sicherung fertig ist;
+// gelöscht wird in den Drive-Papierkorb (30 Tage wiederherstellbar). Die bisherigen Kopien „kuhtiq-daten JJJJ-MM-TT.json“ bleiben wie gehabt.
+function tagSicherungenAufraeumen(basis, h) {
+  const tage = tagOrdner(basis).reverse();
+  if (!tage.length || tage[0].tag !== h || !dateiIn(tage[0].f, 'manifest.json')) return 0;
+  const erster = {}; tage.forEach(x => { const mo = x.tag.slice(0, 7); if (!erster[mo] || x.tag < erster[mo]) erster[mo] = x.tag; });
+  let n = 0;
+  tage.slice(TAG_BEHALTEN).forEach(x => { if (erster[x.tag.slice(0, 7)] === x.tag) return; try { x.f.setTrashed(true); n++; } catch (y) { fehlerMerken('Sicherung aufräumen', y, true); } });
+  return n;
+}
+// Prüft die letzten Tagessicherungen: jede Datei gegen ihr SHA-256 im Manifest, jedes Manifest gegen den Verweis im Nachfolger,
+// das neueste gegen den Merker „manifest:letzt“. Abweichung = Datei verändert, fehlt oder Kette unterbrochen.
+function sicherungenPruefen(max) {
+  const basis = ordner([SICHERUNGEN], false), abw = [], hinweise = [];
+  if (!basis) return { geprueft: 0, abweichungen: [], hinweise: ['noch keine Tagessicherung'] };
+  const alle = tagOrdner(basis), tage = alle.slice(-Math.max(1, Math.min(60, max || 14))), shaVon = {};
+  tage.forEach(x => {
+    const mf = dateiIn(x.f, 'manifest.json');
+    if (!mf) { abw.push(x.f.getName() + ': manifest.json fehlt'); return; }
+    const mby = mf.getBlob().getBytes(); shaVon[x.f.getName()] = sha256(mby);
+    let m; try { m = JSON.parse(mf.getBlob().getDataAsString('UTF-8')); } catch (y) { abw.push(x.f.getName() + ': manifest.json nicht lesbar'); return; }
+    (m.dateien || []).forEach(dd => {
+      if (dd.fehlt) return;
+      const f = dateiIn(x.f, dd.name);
+      if (!f) abw.push(x.f.getName() + ': ' + dd.name + ' fehlt');
+      else if (sha256(f.getBlob().getBytes()) !== dd.sha256) abw.push(x.f.getName() + ': ' + dd.name + ' verändert');
+    });
+    x.m = m;
+  });
+  tage.forEach(x => {
+    if (!x.m || !x.m.vorgaenger) return;
+    const v = x.m.vorgaenger;
+    if (shaVon[v.ordner] === undefined) { if (!alle.some(y => y.f.getName() === v.ordner)) hinweise.push(x.f.getName() + ': Vorgänger ' + v.ordner + ' aufgeräumt oder nicht vorhanden'); else if (tage.indexOf(x) > 0) abw.push(x.f.getName() + ': Vorgänger ' + v.ordner + ' ohne Manifest'); return; }
+    if (shaVon[v.ordner] !== v.sha256) abw.push(x.f.getName() + ': Kette unterbrochen (Manifest ' + v.ordner + ' verändert)');
+  });
+  const letzt = PropertiesService.getScriptProperties().getProperty('manifest:letzt');
+  if (letzt && tage.length) { const t = letzt.split('|'); if (shaVon[t[0]] !== undefined && shaVon[t[0]] !== t[1]) abw.push(t[0] + ': neuestes Manifest verändert'); }
+  return { geprueft: tage.length, abweichungen: abw, hinweise: hinweise };
+}
+// Neueste Tagessicherung für die OneDrive-Kopie der Windows-Automatik (nur Lesen).
+function sicherungHolen() {
+  const basis = ordner([SICHERUNGEN], false); if (!basis) return { keine: true };
+  const tage = tagOrdner(basis); if (!tage.length) return { keine: true };
+  const x = tage[tage.length - 1], dateien = [], it = x.f.getFiles();
+  while (it.hasNext()) { const f = it.next(); dateien.push({ name: f.getName(), b64: Utilities.base64Encode(f.getBlob().getBytes()) }); }
+  return { ordner: x.f.getName(), dateien: dateien };
+}
+
+// ---------- Aufräumen (ab v24, M-A07) ----------
+// Löscht NUR Skript-Eigenschaften, die ausschließlich eine Tagessperre sind (zaehl:*:Datum, freitag:, dringend:, kal:, fehlwarn:) und älter
+// als 60 Tage. Nie: typ:*, v:*, sich:*, DATEV, Ignorier-/Privat-Regeln, Einstellungen, Lebenszeichen, Manifest-Merker.
+function sperrenAufraeumen() {
+  const P = PropertiesService.getScriptProperties(), alle = P.getProperties(), grenze = tagPlus(heute(), -SPERREN_TAGE);
+  let n = 0;
+  Object.keys(alle).forEach(k => { const m = SPERRE_RE.exec(k); if (m && m[1] < grenze) { P.deleteProperty(k); n++; } });
+  return n;
 }

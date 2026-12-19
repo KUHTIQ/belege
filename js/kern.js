@@ -1,7 +1,7 @@
 /* KUHTIQ Operator – Angebote, Aufträge, Rechnungen. Alle Daten bleiben auf diesem Gerät bzw. im gewählten OneDrive-Ordner. */
 /* KUHTIQ Operator – Kern: Hilfen, Datenmodell, Speicher, Rechnen, Kunden, Nummern, Belege, Router, Modal, Combo-Suche. Klassisches Script (kein Modul): alle Dateien teilen sich die globalen Namen, Reihenfolge siehe index.html. */
 'use strict';
-const APPVERSION = '1.33.1';
+const APPVERSION = '1.34.0';
 const DATAFILE = 'kuhtiq-daten.json';
 
 // ---------- Hilfen ----------
@@ -201,6 +201,21 @@ async function folderWrite() {
   await writePath([DATAFILE], JSON.stringify(DB.data, null, 1));
   const t = today();
   if ((await kvGet('lastBackup')) !== t) { await writePath(['Sicherungen', `kuhtiq-daten-${t}.json`], JSON.stringify(DB.data)); await kvSet('lastBackup', t); }
+  if ((await kvGet('sicherungAufgeraeumt')) !== t) { try { await sicherungenAufraeumen(t); await kvSet('sicherungAufgeraeumt', t); } catch (e) { console.warn('Sicherungen aufräumen:', e); } }
+}
+// Ab 1.34.0 (M-A07): OneDrive-Tagessicherungen „Sicherungen/kuhtiq-daten-JJJJ-MM-TT.json“ – die letzten 30 + die erste jedes Monats bleiben.
+// Nur diese Dateien, nie Belege oder andere Dateien; nur wenn die heutige Sicherung vorhanden und lesbar ist. Gelöschtes liegt im OneDrive-Papierkorb.
+const SICH_RE = /^kuhtiq-daten-(\d{4}-\d{2}-\d{2})\.json$/;
+async function sicherungenAufraeumen(t) {
+  const d = await FS.handle.getDirectoryHandle('Sicherungen');
+  try { const h = JSON.parse(await (await (await d.getFileHandle(`kuhtiq-daten-${t}.json`)).getFile()).text()); if (!h || !Array.isArray(h.belege)) return 0; } catch { return 0; }
+  const tage = [];
+  for await (const [n, h] of d.entries()) { const m = SICH_RE.exec(n); if (m && h.kind === 'file') tage.push(m[1]); }
+  tage.sort().reverse();
+  const erster = {}; tage.forEach(x => { const mo = x.slice(0, 7); if (!erster[mo] || x < erster[mo]) erster[mo] = x; });
+  let n = 0;
+  for (const x of tage.slice(30)) { if (erster[x.slice(0, 7)] === x) continue; await d.removeEntry(`kuhtiq-daten-${x}.json`); n++; }
+  return n;
 }
 async function save() {
   DB.data.savedAt = new Date().toISOString();
@@ -348,7 +363,7 @@ function route() {
   else if (view === 'artikel') app.innerHTML = viewArtikel();
   else if (view === 'einstellungen') { app.innerHTML = viewSettings(); setTimeout(qrZeigen, 0); }
   else if (view === 'zahlungen') app.innerHTML = viewZahlungen();
-  else if (view === 'uebersicht') app.innerHTML = viewUebersicht();
+  else if (view === 'uebersicht') { app.innerHTML = viewUebersicht(); if (typeof systemBanner === 'function') setTimeout(() => systemBanner().catch(() => { }), 0); }
   else if (view === 'eingang') app.innerHTML = viewEingang();
   else if (view === 'hinzu') app.innerHTML = viewHinzu();
   else if (view === 'konto') app.innerHTML = viewKonto();

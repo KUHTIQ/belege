@@ -244,6 +244,9 @@ def main():
     print('18. iPhone verbinden (tests/iphone.py: Link im Browser statt App → Hinweis statt stillem Verbinden, Einfügen aus Zwischenablage)')
     import iphone
     FEHLER.extend(iphone.main())
+    print('19. Paket A Teil 2 (tests/paket_a2.py: Tagessicherung + Manifest, Systemzustand, Aufräumen, Lebenszeichen, Fehlversuche, Windows-Automatik 2)')
+    import paket_a2
+    FEHLER.extend(paket_a2.main())
     print()
     if FEHLER:
         print(f'{len(FEHLER)} Fehler.')

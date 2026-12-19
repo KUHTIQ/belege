@@ -149,6 +149,8 @@ document.addEventListener('click', async e => {
         await save(); route();
         return toast(`${n} Belege gelöscht. Nummern starten wieder bei 0001.`);
       }
+      case 'system-neu': return systemZeigen(true);          // ab 1.34.0 (M-A05)
+      case 'system-sicherung': return systemSicherungPruefen(btn);
       case 'pdf-bestand': {
         if (!FS.ok && !srvOk()) return toast('Weder OneDrive-Ordner noch Abgleich verbunden – nichts zu prüfen.', true);
         toast('Ausgestellte PDFs werden geprüft …');
