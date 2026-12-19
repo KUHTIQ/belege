@@ -268,11 +268,43 @@ def a7(browser, base):
     ctx.close()
 
 
+def a8(browser, base):
+    print('A8. Prüf-Fenster Eingang: Vorheriger / Nächster (1.31.1)')
+    ctx, p = neue_seite(browser, base)
+    for n in (1, 2, 3):
+        p.evaluate('(n) => GsAttrappe.beleg({ id: "bl" + n + "-0", msg: "bl" + n, thread: "tbl" + n, datum: "2026-12-1" + n, lieferant: "Blaettern " + n, art: "rechnung" }, "Inhalt-" + n)', n)
+    p.evaluate('async () => { while (EIN.laden) await new Promise(r => setTimeout(r, 50)); await einLaden(); EIN.filter = "neu"; location.hash = "#/eingang"; route(); }')
+    p.wait_for_selector('#app tr[data-ein]')
+    ids = p.evaluate('[...document.querySelectorAll("#app tr[data-ein]")].map(t => t.dataset.ein)')
+    ok(len(ids) >= 3, f'Liste hat Belege ({len(ids)})')
+    p.evaluate('(id) => einOeffnen(id)', ids[0]); p.wait_for_selector('#einf')
+    ok(p.evaluate('document.querySelector("#modal [data-m=einvor]").disabled'), 'erster Beleg: „Vorheriger“ gesperrt')
+    ok(p.evaluate('document.querySelector("#einpos").textContent') == f'1 von {len(ids)}', 'Anzeige „1 von N“')
+    titel1 = p.evaluate('document.querySelector("#modal h2").textContent')
+    p.click('#modal [data-m=einweiter]'); p.wait_for_timeout(400)
+    titel2 = p.evaluate('document.querySelector("#modal h2").textContent')
+    zweiter = p.evaluate('(id) => EIN.liste.find(x => x.id === id).lieferant', ids[1])
+    ok(zweiter in titel2 and titel2 != titel1, f'„Nächster“ öffnet den nächsten Beleg der Liste ({titel2!r})')
+    ok(p.evaluate('document.querySelector("#einpos").textContent') == f'2 von {len(ids)}', 'Anzeige „2 von N“')
+    ok(p.evaluate('(id) => EIN.liste.find(x => x.id === id).status', ids[0]) == 'neu', 'vorheriger Beleg unverändert (nichts gespeichert)')
+    p.click('#modal [data-m=einvor]'); p.wait_for_timeout(400)
+    ok(p.evaluate('document.querySelector("#modal h2").textContent') == titel1, '„Vorheriger“ führt zurück')
+    # ungespeicherte Änderung: Rückfrage, bei „Abbrechen“ bleibt das Fenster
+    p.fill('#einf [name=notiz]', 'geändert')
+    p.evaluate('() => { window.__frage = 0; window.__conf = window.confirm; window.confirm = () => { window.__frage++; return false; }; }')
+    p.click('#modal [data-m=einweiter]'); p.wait_for_timeout(300)
+    ok(p.evaluate('window.__frage') == 1 and p.evaluate('document.querySelector("#modal h2").textContent') == titel1, 'bei ungespeicherter Änderung Rückfrage, „Abbrechen“ bleibt beim Beleg')
+    p.evaluate('() => { window.confirm = window.__conf; }')
+    p.evaluate('closeModal()')
+    ok(not p.errors, 'keine Skriptfehler ' + '; '.join(p.errors))
+    ctx.close()
+
+
 def main():
     srv, base = server_starten()
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
-        for t in (a2, a3, a6, a7):
+        for t in (a2, a3, a6, a7, a8):
             try:
                 t(browser, base)
             except Exception as e:

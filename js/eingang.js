@@ -102,7 +102,10 @@ async function einOeffnen(id) {
   // Fehlender Posten (Bank/Amex): beim Prüfen zuordnen oder wieder lösen. Liste nur, wenn geladen.
   if (!HZ.fehlend && !HZ.laden) hzFehlendLaden();
   const postenL = HZ.fehlend ? [...(HZ.fehlend || []).filter(p => p.id === e.posten), ...hzOffen().filter(p => p.id !== e.posten).map(p => ({ ...p, _s: hzPunkte(e, p) })).sort((a, b) => b._s - a._s)] : null;
-  modal(`<div class="bar" style="margin-bottom:8px"><h2 style="margin:0">${esc(e.lieferant)} · ${dde(e.datum)}</h2><span class="grow"></span><button class="btn" data-m="close">Schließen</button></div>
+  // Ab 1.31.1: Blättern in der Liste, die hinter dem Fenster angezeigt wird (gleiche Reihenfolge), ohne zu speichern.
+  const listeIds = [...document.querySelectorAll('#app tr[data-ein]')].map(t => t.dataset.ein), pos = listeIds.indexOf(id);
+  const blaettern = pos >= 0 && listeIds.length > 1 ? `<button class="btn" data-m="einvor" ${pos > 0 ? '' : 'disabled'} title="Vorheriger Beleg (ohne Speichern)">‹ Vorheriger</button><span class="small muted" id="einpos">${pos + 1} von ${listeIds.length}</span><button class="btn" data-m="einweiter" ${pos < listeIds.length - 1 ? '' : 'disabled'} title="Nächster Beleg (ohne Speichern)">Nächster ›</button>` : '';
+  modal(`<div class="bar" style="margin-bottom:8px"><h2 style="margin:0">${esc(e.lieferant)} · ${dde(e.datum)}</h2><span class="grow"></span>${blaettern}<button class="btn" data-m="close">Schließen</button></div>
   <div class="einbox"><div class="einprev" id="einprev"><div class="empty">PDF wird geladen …</div></div>
   <form class="grid" id="einf" style="align-content:start">
     <div class="small muted">${esc(e.betreff)}<br>an ${esc(e.postfach)} · ${esc(e.von)}</div>
@@ -130,6 +133,11 @@ async function einOeffnen(id) {
   </form></div>
   <div class="actions">${e.status !== 'neu' ? '<button class="btn" data-m="neu" style="margin-right:auto">Zurück zu „Zu prüfen“</button>' : ''}${e.status !== 'eigen' ? '<button class="btn" data-m="eigen" title="Urkunde oder Dokument ohne Bezug zur Buchhaltung – geht nicht zu DATEV, du legst es selbst ab">Kein Beleg – selbst ablegen</button>' : ''}${e.status !== 'aussortiert' ? '<button class="btn danger" data-m="aussortiert">Aussortieren</button>' : ''}<button class="btn pri" data-m="geprueft">${eingeordnet(e) ? 'Änderungen speichern' : 'Geprüft – ablegen'}</button></div>`,
     async act => {
+      if (act === 'einvor' || act === 'einweiter') {
+        const ziel = listeIds[pos + (act === 'einvor' ? -1 : 1)]; if (!ziel) return false;
+        if (JSON.stringify([...new FormData($('#einf'))]) !== formStart && !confirm('Deine Änderungen an diesem Beleg sind noch nicht gespeichert. Trotzdem zum nächsten Beleg wechseln?')) return false;
+        einOeffnen(ziel); return false;
+      }
       const fd = Object.fromEntries(new FormData($('#einf')));
       const beleg = ['rechnung', 'gutschrift'].includes(fd.art);
       if (act === 'eigen' && !(await einEigenMoeglich())) return false;
@@ -154,6 +162,7 @@ async function einOeffnen(id) {
   artSel.addEventListener('change', artUmschalten); artUmschalten();
   const typSel = $('#einf [name=typ]'), typHilfe = () => { const h = $('#einTypHilfe'); if (h) h.textContent = EIN_TYPEN_HILFE[typSel.value] || ''; };
   typSel.addEventListener('change', typHilfe); typHilfe();
+  const formStart = JSON.stringify([...new FormData($('#einf'))]);
   EIN.blob = null;
   try {
     const j = await einDatei(id);
