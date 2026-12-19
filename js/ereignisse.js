@@ -106,6 +106,10 @@ document.addEventListener('click', async e => {
       case 'hz-beleg': { e.preventDefault(); return einOeffnen(btn.dataset.id); }
       case 'sync': { if (!srvOk()) { location.hash = '#/einstellungen'; setTimeout(srvFeldZeigen, 200); return; } const ok = await syncNow(); toast(ok ? 'Abgleich fertig – Handy und PC sind auf demselben Stand.' : 'Abgleich nicht möglich: ' + SYNC.err, !ok); return; }
       case 'srv-verbinden': return srvVerbinden($('#srvcode').value);
+      case 'srv-einfuegen': return linkAusZwischenablage();
+      case 'vb-kopieren': { try { await navigator.clipboard.writeText(wartenderLink()); toast('Link kopiert – jetzt KUHTIQ über das Symbol auf dem Home-Bildschirm öffnen.'); } catch { toast('Kopieren nicht möglich – bitte den Link auf dem PC erneut kopieren und schicken.', true); } return; }
+      case 'vb-hier': { VERBINDEN_IM_BROWSER = false; if (typeof SPERRE !== 'undefined' && SPERRE.zu) { toast('Bitte zuerst entsperren.'); return route(); } route(); return verbindenWeiter(); }
+      case 'vb-verwerfen': { VERBINDEN_WARTET = null; VERBINDEN_IM_BROWSER = false; toast('Verbindungslink verworfen.'); return route(); }
       case 'srv-url': { const u = $('#srvurl').value.trim().replace(/[?#].*$/, ''); if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(u)) return toast('Bitte die Web-App-URL einfügen (endet auf /exec).', true); const k = await kvGet('serverKeyNeu'); if (!k) return toast('Bitte zuerst den Server-Code kopieren (Schritt 2).', true); return srvVerbinden(u + '#' + k); }
       case 'gs-kopieren': { try { await navigator.clipboard.writeText(await serverCode()); toast('Server-Code kopiert – jetzt im Apps-Script-Editor einfügen.'); } catch { toast('Kopieren nicht möglich – bitte am PC in Chrome/Edge versuchen.', true); } return; }
       case 'link-kopieren': { try { await navigator.clipboard.writeText(geraeteLink()); toast('Link kopiert.'); } catch { toast('Kopieren nicht möglich – Link bitte markieren und kopieren.', true); } return; }

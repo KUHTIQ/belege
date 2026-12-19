@@ -241,6 +241,9 @@ def main():
     print('17. Handy-Breite (tests/breite.py: 360–430 px, alle Seiten + Eingang-Reiter + Prüf-Fenster, nichts ragt heraus)')
     import breite
     FEHLER.extend(breite.main())
+    print('18. iPhone verbinden (tests/iphone.py: Link im Browser statt App → Hinweis statt stillem Verbinden, Einfügen aus Zwischenablage)')
+    import iphone
+    FEHLER.extend(iphone.main())
     print()
     if FEHLER:
         print(f'{len(FEHLER)} Fehler.')

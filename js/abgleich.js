@@ -135,11 +135,21 @@ async function verbindenAusHash() {
   const vm = location.hash.match(/^#verbinden=(.+)$/); if (!vm) return;
   history.replaceState(null, '', location.pathname + '#/einstellungen');
   VERBINDEN_WARTET = vm[1];
+  // Ab 1.33.0: iPhone/iPad – Link wurde im Browser geöffnet (z. B. per Kamera-Scan), nicht in der App auf dem Home-Bildschirm.
+  // Beide haben getrennten Speicher → erst fragen, statt still im Browser zu verbinden. Link bleibt nur im Arbeitsspeicher.
+  VERBINDEN_IM_BROWSER = iosImBrowser();
+  if (VERBINDEN_IM_BROWSER) { toast('Link im Browser geöffnet, nicht in der KUHTIQ-App – bitte Hinweis lesen.', true); route(); return setTimeout(() => { const e = $('#vb-hinweis'); if (e) e.scrollIntoView({ block: 'center' }); }, 200); }
   if (typeof SPERRE !== 'undefined' && SPERRE.zu) { toast('Verbindungslink erkannt – bitte zuerst entsperren.'); return route(); }
   await verbindenWeiter();
 }
+// iPhone/iPad erkennen (iPadOS meldet sich als Mac mit Touch) und ob die App vom Home-Bildschirm läuft.
+function istIOS() { try { return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); } catch { return false; } }
+function alsApp() { try { return navigator.standalone === true || matchMedia('(display-mode: standalone)').matches; } catch { return false; } }
+const iosImBrowser = () => istIOS() && !alsApp();
+let VERBINDEN_IM_BROWSER = false;
+const wartenderLink = () => VERBINDEN_WARTET ? location.origin + location.pathname + '#verbinden=' + VERBINDEN_WARTET : '';
 async function verbindenWeiter() {
-  if (!VERBINDEN_WARTET || (typeof SPERRE !== 'undefined' && SPERRE.zu)) return;
+  if (!VERBINDEN_WARTET || VERBINDEN_IM_BROWSER || (typeof SPERRE !== 'undefined' && SPERRE.zu)) return;
   const roh = VERBINDEN_WARTET; VERBINDEN_WARTET = null;
   let c = null; try { c = codeLesen(decodeURIComponent(roh)); } catch { }
   if (!c) { toast('Der Verbindungslink ist ungültig.', true); return route(); }
@@ -161,21 +171,39 @@ function qrZeigen() {
 }
 // Ab 1.27.0: „☁ Abgleich einrichten“ springt auch dann zum Feld, wenn man schon in den Einstellungen ist.
 function srvFeldZeigen() { const f = $('#srvcode'); if (!f) return; f.scrollIntoView({ block: 'center', behavior: 'smooth' }); f.focus({ preventScroll: true }); }
-function syncSettingsHtml() {
+function verbindenBrowserHtml() {
+  if (!VERBINDEN_WARTET || !VERBINDEN_IM_BROWSER) return '';
+  return `<div class="card" id="vb-hinweis" style="border:2px solid var(--warn-line)">
+    <p style="margin-top:0"><b>Du hast den Verbindungslink im Browser geöffnet – nicht in der KUHTIQ-App.</b></p>
+    <p>Auf dem iPhone haben Browser und die App auf dem Home-Bildschirm <b>getrennten Speicher</b>. Eine Verbindung hier gilt nicht für die App.</p>
+    <ol style="padding-left:20px;line-height:1.6;margin:0 0 10px"><li>„Link kopieren“ tippen.</li><li>KUHTIQ über das Symbol auf dem Home-Bildschirm öffnen und entsperren.</li><li>Einstellungen › Abgleich › „Link aus Zwischenablage einfügen“.</li></ol>
+    <button class="btn pri" data-act="vb-kopieren">Link kopieren</button> <button class="btn" data-act="vb-hier">Trotzdem hier im Browser verbinden</button> <button class="btn" data-act="vb-verwerfen">Verwerfen</button>
+  </div>`;
+}
+function syncSettingsHtml() { return verbindenBrowserHtml() + syncSettingsHtmlGrund(); }
+async function linkAusZwischenablage() {
+  let t = '';
+  try { t = await navigator.clipboard.readText(); } catch { const f = $('#srvcode'); if (f) f.focus(); return toast('Einfügen nicht erlaubt – bitte ins Feld tippen, lange drücken › „Einsetzen“, dann „Verbinden“.', true); }
+  if (!codeLesen(t)) return toast('In der Zwischenablage ist kein Verbindungslink. Bitte am PC unter Einstellungen › Abgleich „Link kopieren“ nutzen.', true);
+  return srvVerbinden(t);
+}
+function syncSettingsHtmlGrund() {
   if (srvOk()) return `<h2>Abgleich Handy ↔ PC</h2><div class="card">
     <p style="margin-top:0"><span class="dot ok"></span>Dieses Gerät gleicht automatisch über Ihr Google Drive ab (Ordner <b>KUHTIQ Belege</b>) – nach jeder Änderung, beim Öffnen und jede Minute. Keine Anmeldung nötig. Abgeschlossene PDFs landen dort ebenfalls, sortiert nach Belegart › Jahr.</p>
     <div class="sync" style="margin-bottom:10px"></div>
     <button class="btn pri" data-act="sync">Jetzt abgleichen</button> <button class="btn" data-act="pdf-drive">Alle PDFs in Google Drive ablegen</button>
     <h3 style="margin:18px 0 6px;font-size:15px">Weiteres Gerät verbinden</h3>
     <p class="small muted" style="margin-top:0">QR-Code mit der Handy-Kamera scannen – oder den Link auf dem anderen Gerät öffnen. Den Link nur an eigene Geräte geben.</p>
+    <p class="small hinweis-ios" style="margin-top:0"><b>iPhone/iPad mit KUHTIQ auf dem Home-Bildschirm: nicht scannen.</b> Die Kamera öffnet den Link im Browser – die App auf dem Home-Bildschirm hat einen eigenen Speicher und bleibt dann unverbunden. Stattdessen: „Link kopieren“ › an dich selbst schicken › auf dem iPhone lange drücken › „Kopieren“ › in der App unter Einstellungen › Abgleich „Link aus Zwischenablage einfügen“. Nachricht danach löschen.</p>
     <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center"><div id="qr" style="background:#fff;padding:8px;border-radius:8px"></div>
     <div style="flex:1;min-width:220px"><input readonly value="${esc(geraeteLink())}" data-sel="1"><button class="btn" style="margin-top:8px" data-act="link-kopieren">Link kopieren</button>
     <button class="btn danger" style="margin-top:8px" data-act="srv-trennen">Dieses Gerät trennen</button></div></div>
   </div>`;
   return `<h2>Abgleich Handy ↔ PC</h2><div class="card">
     <p style="margin-top:0"><span class="dot"></span>Dieses Gerät gleicht noch nicht ab.</p>
-    <p><b>Schon eingerichtet?</b> Verbindungscode hier einfügen (oder auf dem PC unter Einstellungen den QR-Code scannen):</p>
+    <p><b>Schon eingerichtet?</b> Verbindungscode hier einfügen (oder auf dem PC unter Einstellungen den QR-Code scannen – iPhone mit KUHTIQ auf dem Home-Bildschirm: nicht scannen, Link einfügen):</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap"><input id="srvcode" placeholder="https://script.google.com/macros/s/…/exec#…" style="flex:1;min-width:220px"><button class="btn pri" data-act="srv-verbinden">Verbinden</button></div>
+    <p style="margin:8px 0 0"><button class="btn" data-act="srv-einfuegen">Link aus Zwischenablage einfügen</button> <span class="small muted">– iPhone: Link vorher lange drücken › „Kopieren“.</span></p>
     <details style="margin-top:14px"><summary><b>Erstmalig einrichten (einmalig, ca. 5 Minuten am PC)</b></summary>
     <ol style="padding-left:20px;line-height:1.6">
       <li><a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com › Neues Projekt</a> öffnen (als ${esc(S().mail.absender || 'admin@kuhtiq.de')}).</li>
