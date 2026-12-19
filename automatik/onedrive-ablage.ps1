@@ -8,7 +8,8 @@
 #    dauerhaft: Datei "GESTOPPT <RECHNER>.txt" hier im Ordner, "Letzter Lauf", Protokoll, einmalige Windows-Meldung, Hinweis in der App.
 #    Netz- oder Google-Fehler zählen nie als Schlüsselfehler. Aufheben: "Einrichten.cmd" (neuer Link) oder "Wieder starten.cmd".
 #  - M-A05: Wächter - prüft das Lebenszeichen des Servers (Einsammeln, 7-Uhr-Routine) und meldet sich mit eigenem Lebenszeichen.
-#  - M-A04: kopiert die neueste Tagessicherung des Servers nach "Sicherungen\Server\Tag JJJJ-MM-TT" (SHA-256 gegen das Manifest geprüft)
+#  - M-A04: kopiert die neueste Tagessicherung des Servers nach "Sicherungen\Server\Tag JJJJ-MM-TT" (nur der zuständige Rechner laut
+#    "Sicherungsrechner.txt"; Manifest-SHA-256 gegen den Referenzwert des Servers, jede Datei gegen das Manifest; vorhandene Kopien bei jedem Lauf geprüft)
 #    und vergleicht einmal je Sicherung die Belegdateien im OneDrive-Ordner mit Google Drive (MD5, nur Änderungserkennung).
 #  - M-A07: behält dort die letzten 30 Tagessicherungen + die erste jedes Monats (Rest in den Papierkorb).
 # In Protokollen und Meldungen stehen nie Schlüssel oder Verbindungslinks.
@@ -18,10 +19,11 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security
 Add-Type -AssemblyName Microsoft.VisualBasic
 
-$SkriptVersion = '2'
+$SkriptVersion = '2-1'
 $Projekt = Split-Path -Parent $PSScriptRoot          # ...\KUHTIQ Belege Projekt
 $Daten   = Join-Path $env:LOCALAPPDATA 'KUHTIQ'
 $Rechner = (($env:COMPUTERNAME -replace '[^\w-]', '') + '')
+if ($Rechner.Length -gt 15) { $Rechner = $Rechner.Substring(0, 15) }   # Windows-Rechnernamen haben max. 15 Zeichen (Server nimmt nur solche an)
 $Log     = Join-Path $PSScriptRoot ('Protokoll ' + $Rechner + '.txt')
 $StandDatei = Join-Path $PSScriptRoot ('Letzter Lauf ' + $Rechner + '.txt')
 $StoppDatei = Join-Path $PSScriptRoot ('GESTOPPT ' + $Rechner + '.txt')
@@ -30,11 +32,16 @@ $MapDat  = Join-Path $Daten 'od-spiegel.json'
 $StoppDat = Join-Path $Daten 'gestoppt.json'          # maßgeblicher Stoppzustand (lokal, nicht in OneDrive)
 $FehlDat  = Join-Path $Daten 'schluesselfehler.txt'   # Anzahl aufeinanderfolgender Schlüsselfehler
 $ZustDat  = Join-Path $Daten 'zustand.json'           # letzte Sicherungskopie, Abweichungen, gemeldete Warnungen
+$ZustDatei = Join-Path $PSScriptRoot 'Sicherungsrechner.txt'   # EIN zuständiger Rechner kopiert/räumt Tagessicherungen (rechnerübergreifend über OneDrive)
 $Dtv     = '2 Bereit f' + [char]0x00FC + 'r DATEV'      # "2 Bereit für DATEV" (so unabhängig von der Datei-Kodierung)
 $SchluesselFehlerMax = 3
 
-# Schlüssel und Verbindungslinks nie in Protokolle/Meldungen
-function Sicher([string]$t) { return (($t -replace 'https?://\S+', '<Adresse>') -replace '[A-Za-z0-9_-]{30,}', '<...>') }
+# Schlüssel und Verbindungslinks nie in Protokolle/Meldungen. Korrektur Gegenprüfung 19.12.: der tatsächliche Schlüssel wird
+# ausdrücklich entfernt (der 24-stellige Schlüssel fiel nicht unter die frühere 30-Zeichen-Regel); zusätzlich jede Zeichenkette ab 20 Zeichen.
+function Sicher([string]$t) {
+  if ($script:V -and $script:V.key -and ([string]$script:V.key).Length -ge 8) { $t = $t.Replace([string]$script:V.key, '<Schluessel>') }
+  return (($t -replace 'https?://\S+', '<Adresse>') -replace '[A-Za-z0-9_-]{20,}', '<...>')
+}
 function Log([string]$t) {
   $z = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' [' + $Rechner + '] ' + (Sicher $t)
   try {
@@ -135,41 +142,93 @@ function Papierkorb([string]$rel) {
 function Sha256Datei([string]$f) { return (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower() }
 function Md5Datei([string]$f) { return (Get-FileHash -LiteralPath $f -Algorithm MD5).Hash.ToLower() }
 
-# M-A04: neueste Tagessicherung des Servers nach OneDrive kopieren und prüfen; danach Drive <-> OneDrive vergleichen; M-A07: aufräumen
+# M-A04 (Korrektur Gegenprüfung 19.12.): Tagessicherung nach OneDrive.
+#  - Nur EIN Rechner ist zuständig (Datei "Automatik\Sicherungsrechner.txt", wird beim ersten Lauf mit dem eigenen Namen angelegt;
+#    zum Wechseln den Namen dort ändern). Nur er holt, legt ab und räumt auf. Andere Rechner prüfen eine vorhandene Kopie nur (lesen).
+#  - Jeder Rechner hat seinen EIGENEN temporären Ordner (".laden <Tag> <RECHNER>"); fremde temporäre Ordner werden nie angefasst.
+#  - Veröffentlichung per [IO.Directory]::Move: schlägt fehl, wenn der Zielordner schon existiert → vorhandene Kopie wird geprüft, nie ersetzt.
+#  - Vorhandene Sicherungen werden bei jedem Lauf vollständig geprüft: SHA-256 des Manifests gegen den Referenzwert des Servers,
+#    jede Datei gegen ihr SHA-256 im Manifest, notwendige Dateien vorhanden. Fehlerhafte Kopien werden beiseitegelegt (umbenannt), nie gelöscht.
+function Zustaendig {
+  $ich = $Rechner.ToUpper()
+  if (-not (Test-Path -LiteralPath $ZustDatei)) { try { Set-Content -LiteralPath $ZustDatei -Value $ich -Encoding UTF8 } catch { } }
+  $wer = ''
+  try { $wer = ((Get-Content -LiteralPath $ZustDatei -Raw -Encoding UTF8) -replace '[^\w-]', '').ToUpper() } catch { }
+  return ($wer -eq $ich)
+}
+function SicherungPruefenLokal([string]$ordner, [string]$refSha) {
+  $f = @()
+  $mf = Join-Path $ordner 'manifest.json'
+  if (-not (Test-Path -LiteralPath $mf -PathType Leaf)) { return @('manifest.json fehlt') }
+  if ((Sha256Datei $mf) -ne $refSha) { $f += 'manifest.json passt nicht zum Referenzwert des Servers' }
+  $m = $null
+  try { $m = Get-Content -LiteralPath $mf -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return @($f + 'manifest.json nicht lesbar') }
+  if ($m.vollstaendig -ne $true) { $f += 'Sicherung nicht als vollstaendig markiert' }
+  foreach ($nn in @($m.notwendig | Where-Object { $_ })) {
+    $d = @($m.dateien | Where-Object { [string]$_.name -eq [string]$nn })
+    if (-not $d.Count -or $d[0].fehlt) { $f += ([string]$nn + ' fehlt (notwendig)') }
+  }
+  foreach ($d in $m.dateien) {
+    if ($d.fehlt) { continue }
+    $n = [string]$d.name
+    if ($n -notmatch '^[\w.-]+$') { $f += 'ungueltiger Dateiname im Manifest'; continue }
+    $p = Join-Path $ordner $n
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { $f += ($n + ' fehlt') }
+    elseif ((Sha256Datei $p) -ne ([string]$d.sha256).ToLower()) { $f += ($n + ' Pruefsumme abweichend') }
+  }
+  return $f
+}
 function SicherungKopieren($zustand, $map, $lokal) {
   $name = [string]$zustand.manifest
   if (-not $name -or $name -notmatch '^Tag \d{4}-\d{2}-\d{2}$') { return }
+  $ref = ([string]$zustand.manifestSha).ToLower()
+  if ($ref -notmatch '^[0-9a-f]{64}$') { throw 'Server liefert keinen Referenzwert fuer das Manifest' }
   $basis = Join-Path $Projekt 'Sicherungen\Server'
   $ziel = Join-Path $basis $name
-  if (Test-Path -LiteralPath (Join-Path $ziel 'manifest.json')) { return }   # schon kopiert
+  $zust = Zustaendig
+  if (Test-Path -LiteralPath $ziel) {
+    $f = @(SicherungPruefenLokal $ziel $ref)
+    if (-not $f.Count) { $lokal.sicherung = $name.Substring(4); return }   # vorhanden und vollständig geprüft
+    if (-not $zust) { throw ('Tagessicherung ' + $name + ' in OneDrive fehlerhaft: ' + ($f -join '; ') + ' (zustaendig ist der Sicherungsrechner)') }
+    $bei = $name + ' (fehlerhaft ' + $Rechner + ' ' + (Get-Date -Format 'yyyyMMdd-HHmmss') + ')'
+    Log ('FEHLER vorhandene Tagessicherung ' + $name + ': ' + ($f -join '; ') + ' - beiseite gelegt als "' + $bei + '", wird neu geholt')
+    Rename-Item -LiteralPath $ziel -NewName $bei
+    $lokal.sicherung = ''
+  }
+  if (-not $zust) { return }   # nicht zuständig: nichts ablegen
   $s = Srv 'sicherungHolen' $null
   if ($s.keine -or [string]$s.ordner -ne $name) { return }
-  $tmp = $ziel + '.laden'
+  if (([string]$s.manifestSha).ToLower() -ne $ref) { throw ('Tagessicherung ' + $name + ': Referenzwert des Servers uneinheitlich') }
+  New-Item -ItemType Directory -Force -Path $basis | Out-Null
+  $tmp = Join-Path $basis ('.laden ' + $name + ' ' + $Rechner)   # nur der eigene temporäre Ordner
   if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
   New-Item -ItemType Directory -Force -Path $tmp | Out-Null
   foreach ($d in $s.dateien) {
-    $n = Sauber ([string]$d.name); if (-not $n) { continue }
+    $n = [string]$d.name; if ($n -notmatch '^[\w.-]+$') { continue }
     [IO.File]::WriteAllBytes((Join-Path $tmp $n), [Convert]::FromBase64String([string]$d.b64))
   }
-  $m = Get-Content -LiteralPath (Join-Path $tmp 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-  $falsch = @()
-  foreach ($d in $m.dateien) {
-    if ($d.fehlt) { continue }
-    $f = Join-Path $tmp ([string]$d.name)
-    if (-not (Test-Path -LiteralPath $f)) { $falsch += ([string]$d.name + ' fehlt') }
-    elseif ((Sha256Datei $f) -ne [string]$d.sha256) { $falsch += ([string]$d.name + ' Pruefsumme abweichend') }
-  }
+  $falsch = @(SicherungPruefenLokal $tmp $ref)
   if ($falsch.Count) {
     Log ('FEHLER Tagessicherung ' + $name + ': ' + ($falsch -join '; ') + ' - Kopie verworfen')
     Remove-Item -LiteralPath $tmp -Recurse -Force
     throw ('Tagessicherung ' + $name + ' passt nicht zum Manifest')
   }
-  if (Test-Path -LiteralPath $ziel) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($ziel, 'OnlyErrorDialogs', 'SendToRecycleBin') }
-  Move-Item -LiteralPath $tmp -Destination $ziel
+  try { [IO.Directory]::Move($tmp, $ziel) }
+  catch {
+    # Zielordner inzwischen vorhanden (z. B. per OneDrive von einem anderen Rechner): eigene Kopie verwerfen, vorhandene prüfen, nie ersetzen
+    Remove-Item -LiteralPath $tmp -Recurse -Force
+    $f2 = @(SicherungPruefenLokal $ziel $ref)
+    if ($f2.Count) { throw ('Tagessicherung ' + $name + ' bereits vorhanden, aber fehlerhaft: ' + ($f2 -join '; ')) }
+    Log ('Tagessicherung ' + $name + ' war bereits vorhanden und ist geprueft')
+    $lokal.sicherung = $name.Substring(4); return
+  }
+  $nach = @(SicherungPruefenLokal $ziel $ref)
+  if ($nach.Count) { throw ('Tagessicherung ' + $name + ' nach dem Ablegen fehlerhaft: ' + ($nach -join '; ')) }
   Log ('Tagessicherung kopiert und geprueft: Sicherungen\Server\' + $name)
   $lokal.sicherung = $name.Substring(4)
 
   # Drive <-> OneDrive: Belegdateien gegen MD5 aus dem Register (nur Änderungserkennung)
+  $m = Get-Content -LiteralPath (Join-Path $ziel 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
   $abw = @()
   foreach ($b in $m.belegdateien) {
     if (-not $b.md5_aenderungserkennung) { continue }
@@ -185,15 +244,16 @@ function SicherungKopieren($zustand, $map, $lokal) {
     Log ('Abweichungen Drive <-> OneDrive: ' + $abw.Count + ' (siehe "Abweichungen ' + $Rechner + '.txt")')
   } elseif (Test-Path -LiteralPath $AbwDatei) { Remove-Item -LiteralPath $AbwDatei }
 
-  # Aufbewahrung: die letzten 30 + die erste jedes Monats; nur Ordner "Tag JJJJ-MM-TT"
+  # M-A07 Aufbewahrung: NUR nach der soeben vollständig geprüften neuen Sicherung und nur durch den zuständigen Rechner.
+  # Die letzten 30 + die erste jedes Monats; nur Ordner "Tag JJJJ-MM-TT" (beiseitegelegte/temporäre nie); in den Papierkorb.
   $tage = @(Get-ChildItem -LiteralPath $basis -Directory | Where-Object { $_.Name -match '^Tag \d{4}-\d{2}-\d{2}$' } | Sort-Object Name -Descending)
   if ($tage.Count -gt 30 -and $tage[0].Name -eq $name) {
     $erster = @{}
     foreach ($t in $tage) { $mo = $t.Name.Substring(4, 7); if (-not $erster.ContainsKey($mo) -or $t.Name -lt $erster[$mo]) { $erster[$mo] = $t.Name } }
     foreach ($t in $tage[30..($tage.Count - 1)]) {
       if ($erster[$t.Name.Substring(4, 7)] -eq $t.Name) { continue }
-      [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($t.FullName, 'OnlyErrorDialogs', 'SendToRecycleBin')
-      Log ('alte Tagessicherung in den Papierkorb: Sicherungen\Server\' + $t.Name)
+      try { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($t.FullName, 'OnlyErrorDialogs', 'SendToRecycleBin'); Log ('alte Tagessicherung in den Papierkorb: Sicherungen\Server\' + $t.Name) }
+      catch { Log ('Hinweis: alte Tagessicherung ' + $t.Name + ' nicht entfernt: ' + $_.Exception.Message) }
     }
   }
 }
@@ -261,7 +321,7 @@ try {
       if (-not (Test-Path -LiteralPath $ziel)) {
         $j = Srv 'eingangDatei' @{ id = [string]$e.id }
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ziel) | Out-Null
-        $tmp = $ziel + '.laden'
+        $tmp = $ziel + '.laden-' + $Rechner   # je Rechner eigene temporäre Datei (Korrektur 19.12.)
         [IO.File]::WriteAllBytes($tmp, [Convert]::FromBase64String([string]$j.b64))
         Move-Item -LiteralPath $tmp -Destination $ziel -Force
         $n++; Log ('abgelegt: ' + $key)
@@ -279,7 +339,7 @@ try {
     if (Test-Path -LiteralPath $d) {
       foreach ($f in (Get-ChildItem -LiteralPath $d -File -Recurse)) {
         $rel = 'Eingangsbelege/' + ($f.FullName.Substring($basis.Length + 1) -replace '\\', '/')
-        if (-not $soll.ContainsKey($rel.ToLower()) -and $f.Extension -ne '.laden') { $fremd += $rel }
+        if (-not $soll.ContainsKey($rel.ToLower()) -and $f.Extension -ne '.laden' -and $f.Name -notlike '*.laden-*') { $fremd += $rel }
       }
     }
   }

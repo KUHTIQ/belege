@@ -12,7 +12,7 @@ Kein Framework, kein Build-Schritt. Die App sind einfache Dateien, die GitHub Pa
 | `js/kontoabgleich.js` | Kontoabgleich (CSV bleibt im Browser) |
 | `js/zahlen.js` | Zu zahlen, SEPA-Datei |
 | `js/datev.js` | DATEV Upload Mail, Wochenabschluss (erst sichtbar, wenn der Server v13 meldet) |
-| `js/system.js` | Systemzustand (Lebenszeichen als Ampel, gestoppte Windows-Rechner, Manifest-Prüfung; ab 1.34.0, braucht Server v24) |
+| `js/system.js` | Systemzustand (Lebenszeichen als Ampel, gestoppte Windows-Rechner, Manifest-Prüfung; ab 1.34.0, braucht Server v24; ab 1.34.1 Sicherung nur grün mit Nachweis „vollständig + geprüft“, ohne Schreibsperre gelb) |
 | `automatik/` | Windows-Automatik (OneDrive-Ablage, Wächter, Sicherungskopie, Stopp bei falschem Schlüssel). Wird beim Veröffentlichen in den Projektordner `KUHTIQ Belege Projekt\Automatik` kopiert – nicht von der App geladen |
 | `js/theme.js` | Wahl hell/dunkel vor dem ersten Zeichnen (ausgelagert wegen Content-Security-Policy) |
 | `js/ausgang.js` | Ausgangsbelege, Kunden, Artikel, Einstellungen, Zahlungen, E-Mail, Übersicht |

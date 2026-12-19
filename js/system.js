@@ -18,7 +18,8 @@ function sysDauer(min) { return min === null ? '–' : min < 90 ? Math.round(min
 function sysZeit(iso) { const d = new Date(iso); return isNaN(d) ? '–' : d.toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); }
 
 // Reine Bewertung (ohne Seiteneffekte, testbar): z = Antwort „systemzustand“, gestoppt = [{ rechner, text }], jetzt = ms.
-function systemBewerten(z, gestoppt, jetzt) {
+// stoppBekannt = false: gestoppte Rechner sind auf diesem Gerät nicht prüfbar (kein OneDrive-Ordner) → ausdrücklich „unbekannt“.
+function systemBewerten(z, gestoppt, jetzt, stoppBekannt = true) {
   const zeilen = [];
   const routine = (key, name) => {
     const l = z.lauf && z.lauf[key], g = SYS_GRENZEN[key];
@@ -28,7 +29,10 @@ function systemBewerten(z, gestoppt, jetzt) {
     const seit = 'letzter Lauf ' + sysZeit(l.zeit) + (l.dauer !== undefined ? ' (' + (Math.round(l.dauer / 100) / 10).toLocaleString('de-DE') + ' s)' : '');
     if (!l.ok) return zeilen.push({ key, name, ampel: 'rot', text: 'Fehler beim ' + seit + (l.fehler ? ': ' + l.fehler : '') });
     if (key === 'sicherung' && l.abweichungen) return zeilen.push({ key, name, ampel: 'rot', text: l.abweichungen + ' Abweichung(en) bei der Manifest-Prüfung – ' + seit });
-    const zusatz = key === 'sicherung' ? (l.ordner ? ' · ' + l.ordner : '') + (l.schreibsperre === false ? ' · ohne Schreibsperre' : '') + (l.fehlen ? ' · fehlt: ' + l.fehlen : '') : key === 'aufraeumen' && l.sperren !== undefined ? ' · ' + l.sperren + ' alte Tagessperren entfernt' : '';
+    // Korrektur Gegenprüfung: Grün für die Sicherung nur mit Nachweis „vollständig + geprüft“; fehlende Schreibsperre oder Warnung → gelb.
+    if (key === 'sicherung' && (l.vollstaendig !== true || !(l.geprueft > 0))) return zeilen.push({ key, name, ampel: 'rot', text: 'keine vollständige, geprüfte Sicherung nachgewiesen – ' + seit });
+    const zusatz = key === 'sicherung' ? (l.ordner ? ' · ' + l.ordner : '') + (l.fehlen ? ' · ' + l.fehlen + ' nicht vorhanden' : '') + (l.aufraeumen === 'ausgesetzt' ? ' · Aufräumen ausgesetzt' : '') : key === 'aufraeumen' && l.sperren !== undefined ? ' · ' + l.sperren + ' alte Tagessperren entfernt' : '';
+    if (key === 'sicherung' && (l.schreibsperre === false || l.warnungen) && a <= g.gelb) return zeilen.push({ key, name, ampel: 'gelb', text: (l.schreibsperre === false ? 'ohne Schreibsperre' : '') + (l.schreibsperre === false && l.warnungen ? ' · ' : '') + (l.warnungen || '') + ' – ' + seit + zusatz });
     if (a <= g.gruen) return zeilen.push({ key, name, ampel: 'gruen', text: seit + zusatz });
     if (a <= g.gelb) return zeilen.push({ key, name, ampel: 'gelb', text: 'verspätet: ' + seit + ', vor ' + sysDauer(a) });
     zeilen.push({ key, name, ampel: 'rot', text: 'gestört: seit ' + sysDauer(a) + ' kein Lauf (' + seit + ')' });
@@ -43,9 +47,9 @@ function systemBewerten(z, gestoppt, jetzt) {
     const w = win[n], g = gestoppt.find(x => x.rechner === n), a = w ? sysAlter(w.zeit, jetzt) : null, G = SYS_GRENZEN.windows;
     let ampel, text, hinweis = false;
     if (g) { ampel = 'rot'; text = 'GESTOPPT – ' + (g.text || 'falscher Schlüssel') + ' · Abhilfe: auf diesem Rechner „Automatik › Einrichten.cmd“ ausführen'; }
-    else if (!w || a === null) { ampel = 'grau'; text = 'unbekannt – kein Lebenszeichen'; }
+    else if (!w || a === null) { ampel = 'grau'; text = 'unbekannt – kein Lebenszeichen' + (stoppBekannt ? '' : ' · Stoppzustand unbekannt'); }
     else if (!w.ok) { ampel = 'rot'; text = 'Fehler beim letzten Lauf ' + sysZeit(w.zeit) + (w.warnung ? ': ' + w.warnung : ''); }
-    else if (a > G.gelb) { ampel = 'grau'; text = 'veraltet – letztes Lebenszeichen vor ' + sysDauer(a) + ' (Rechner aus oder Automatik nicht eingerichtet)'; }
+    else if (a > G.gelb) { ampel = 'grau'; text = 'veraltet – letztes Lebenszeichen vor ' + sysDauer(a) + ' (Rechner aus, gestoppt oder Automatik nicht eingerichtet)' + (stoppBekannt ? '' : ' · Stoppzustand unbekannt'); }
     else if (w.abweichungen) { ampel = 'gelb'; hinweis = true; text = w.abweichungen + ' Abweichung(en) Drive ↔ OneDrive (siehe „Automatik › Abweichungen " + n + ".txt“) · letzter Lauf ' + sysZeit(w.zeit); }
     else if (w.warnung) { ampel = 'gelb'; hinweis = true; text = w.warnung + ' · letzter Lauf ' + sysZeit(w.zeit); }
     else if (a > G.gruen) { ampel = 'gelb'; text = 'letzter Lauf vor ' + sysDauer(a) + ' (Rechner vermutlich aus)'; }
@@ -54,14 +58,14 @@ function systemBewerten(z, gestoppt, jetzt) {
   }
   let wAmpel = 'grau', wText = 'kein Rechner meldet sich – Windows-Automatik auf PC/Laptop einrichten';
   if (rechner.some(r => r.ampel === 'rot')) { wAmpel = 'rot'; wText = rechner.filter(r => r.ampel === 'rot').length + ' Rechner gestoppt oder mit Fehler'; }
-  else if (rechner.some(r => r.ampel === 'gruen')) { wAmpel = rechner.some(r => r.hinweis) ? 'gelb' : 'gruen'; wText = rechner.filter(r => r.ampel === 'gruen').length + ' von ' + rechner.length + ' Rechner(n) aktuell'; }
+  else if (rechner.some(r => r.ampel === 'gruen')) { wAmpel = rechner.some(r => r.hinweis) ? 'gelb' : 'gruen'; wText = rechner.filter(r => r.ampel === 'gruen').length + ' von ' + rechner.length + ' Rechner(n) aktuell – bestätigt nur, dass mindestens ein Rechner arbeitet, nicht den Zustand aller Geräte' + (stoppBekannt ? '' : ' · Stoppzustand der übrigen unbekannt (hier nicht prüfbar)'); }
   else if (rechner.some(r => r.ampel === 'gelb')) { wAmpel = 'gelb'; wText = 'kein Rechner in den letzten 45 Min. – vermutlich alle aus'; }
   zeilen.push({ key: 'windows', name: 'Windows-Automatik (Wächter)', ampel: wAmpel, text: wText }, ...rechner);
   // Fehlerprotokoll und Fehlversuche
   if (z.fehler24 === null || z.fehler24 === undefined) zeilen.push({ key: 'fehler', name: 'Fehlerprotokoll', ampel: 'grau', text: 'unbekannt – nicht lesbar' });
   else zeilen.push({ key: 'fehler', name: 'Fehlerprotokoll', ampel: z.fehler24 ? 'gelb' : 'gruen', text: z.fehler24 ? z.fehler24 + ' neue Zeile(n) in 24 Std. (Google Drive › KUHTIQ Belege › Fehlerprotokoll.txt)' : 'keine neuen Fehler in 24 Std.' });
   const fv = z.fehlversuche || {};
-  zeilen.push({ key: 'zugriff', name: 'Zugriffe mit falschem Schlüssel', ampel: fv.stunde >= 25 ? 'rot' : fv.stunde > 0 ? 'gelb' : 'gruen', text: fv.stunde ? fv.stunde + ' in der letzten Stunde (' + sysZeit(fv.erster) + ' – ' + sysZeit(fv.letzter) + ')' : 'keine in der letzten Stunde' });
+  zeilen.push({ key: 'zugriff', name: 'Zugriffe mit falschem Schlüssel', ampel: fv.stunde >= 25 ? 'rot' : fv.stunde > 0 ? 'gelb' : 'gruen', text: (fv.stunde ? fv.stunde + ' in der letzten Stunde (' + sysZeit(fv.erster) + ' – ' + sysZeit(fv.letzter) + ')' : 'keine in der letzten Stunde') + ' · Erkennungshinweis aus dem Zwischenspeicher, kein vollständiger Nachweis' });
   const gesamt = zeilen.filter(r => !r.unter).reduce((m, r) => SYS_RANG[r.ampel] > SYS_RANG[m] ? r.ampel : m, 'gruen');
   return { gesamt, zeilen, datevFreitag: !!z.datevFreitag };
 }
@@ -93,7 +97,7 @@ async function systemLaden(neu) {
   return SYS.laeuft;
 }
 function sysErgebnis() {
-  if (SYS.zustand) return systemBewerten(SYS.zustand, SYS.gestoppt, Date.now());
+  if (SYS.zustand) return systemBewerten(SYS.zustand, SYS.gestoppt, Date.now(), !!SYS.gestopptBekannt);
   const zeilen = [{ key: 'server', name: 'Server', ampel: 'grau', text: SYS.err || 'unbekannt' }];
   SYS.gestoppt.forEach(g => zeilen.push({ key: 'win:' + g.rechner, name: 'Windows „' + g.rechner + '“ (angegeben)', ampel: 'rot', text: 'GESTOPPT – ' + (g.text || '') + ' · Abhilfe: „Automatik › Einrichten.cmd“' }));
   return { gesamt: SYS.gestoppt.length ? 'rot' : 'grau', zeilen, datevFreitag: false };
@@ -111,7 +115,7 @@ async function systemZeigen(neu) {
     <table class="sys"><tbody>${e.zeilen.map(r => `<tr data-sys="${esc(r.key)}" data-ampel="${r.ampel}"><td${r.unter ? ' style="padding-left:18px"' : ''}>${sysPunkt(r.ampel)}${esc(r.name)}</td><td class="small"><b>${SYS_WORT[r.ampel]}</b> – ${esc(r.text)}</td></tr>`).join('')}</tbody></table>
     ${!SYS.gestopptBekannt && FS.supported ? '<p class="small muted">Gestoppte Windows-Rechner sind nur mit verbundenem OneDrive-Projektordner sichtbar.</p>' : !FS.supported ? '<p class="small muted">Auf diesem Gerät ohne OneDrive-Ordner: ein gestoppter Windows-Rechner erscheint hier als „veraltet“, sobald sein Lebenszeichen älter als 24 Std. ist.</p>' : ''}
     <p class="small muted">DATEV-Freitags-Automatik: <b>${e.datevFreitag ? 'an' : 'aus'}</b> · Grün nur mit frischem, fehlerfreiem Lebenszeichen; fehlende oder veraltete Angaben stehen als „unbekannt“.</p>
-    ${p ? `<p class="small" data-sys-pruefung="1">${p.err ? '⚠ Prüfung fehlgeschlagen: ' + esc(p.err) : p.abweichungen.length ? '⚠ <b>' + p.abweichungen.length + ' Abweichung(en)</b> in den letzten ' + p.geprueft + ' Tagessicherungen: ' + esc(p.abweichungen.join('; ')) : '✓ ' + p.geprueft + ' Tagessicherung(en) geprüft – alle Dateien und die Manifest-Kette unverändert.'}${p.hinweise && p.hinweise.length ? ' <span class="muted">(' + esc(p.hinweise.join('; ')) + ')</span>' : ''}</p>` : ''}
+    ${p ? `<p class="small" data-sys-pruefung="1">${p.err ? '⚠ Prüfung fehlgeschlagen: ' + esc(p.err) : p.abweichungen.length ? '⚠ <b>' + p.abweichungen.length + ' Abweichung(en)</b> in den letzten ' + p.geprueft + ' Tagessicherungen: ' + esc(p.abweichungen.join('; ')) : !(p.geprueft > 0) || p.ok === false ? '⚠ Keine Tagessicherung geprüft – kein Nachweis.' : '✓ ' + p.geprueft + ' Tagessicherung(en) geprüft – alle Dateien und die Manifest-Kette unverändert.'}${p.warnungen && p.warnungen.length ? ' <b>⚠ ' + esc(p.warnungen.join('; ')) + '</b>' : ''}${p.hinweise && p.hinweise.length ? ' <span class="muted">(' + esc(p.hinweise.join('; ')) + ')</span>' : ''}</p>` : ''}
     <p style="margin-bottom:0"><button class="btn" data-act="system-neu">Neu prüfen</button> ${SYS.zustand ? '<button class="btn" data-act="system-sicherung" title="Prüft die Tagessicherungen in Google Drive gegen ihr Manifest (SHA-256 und Verkettung)">Tagessicherungen prüfen</button>' : ''}</p></div>`;
 }
 async function systemSicherungPruefen(btn) {

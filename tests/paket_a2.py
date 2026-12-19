@@ -11,6 +11,9 @@ B6  Systemzustand-Bewertung in der App (grün/gelb/rot/grau, Windows-Wächter, g
 B7  Systemzustand in der App: Einstellungen, Übersicht-Hinweis bei gestopptem Rechner, Manifest-Prüfung per Knopf, eingeschleuste Texte.
 B8  OneDrive-Tagessicherungen der App aufräumen (30 + erste je Monat, fremde Dateien bleiben).
 B9  Alter Server (v23): App zeigt „Server-Update v24“, nichts bricht.
+B11–B14 Gegenproben zur ChatGPT-Gegenprüfung 19.12.: notwendige Sicherungsdateien, fehlende Sicherung/Manifest, Prüfung ohne
+    Sicherung, Merker unter Sperre, Aufräumen nur nach geprüfter Sicherung, planmäßig vs. unerwartet verschwunden, Schlüssel nie im
+    Protokoll, Schreibsperre gelb, Windows gesamt, Windows 2.1 statisch (eigene temporäre Ordner, ein Sicherungsrechner, Prüfsummen).
 B10 Windows-Automatik 2 (statisch – PowerShell läuft in der Testumgebung nicht): Stopp-Regeln, Aufheben nur nach Verbindungstest,
     keine Schlüssel/Links in Protokollen. Das echte Verhalten unter Windows ist erst beim Einrichten nachweisbar (siehe Status).
 """
@@ -63,7 +66,8 @@ def b1(browser, base):
     m = json.loads(d['manifest.json']['text'])
     gleich = all(p.evaluate(SHA, d[x['name']]['text']) == x['sha256'] for x in m['dateien'] if not x.get('fehlt'))
     ok(gleich and len(m['dateien']) == 4, 'SHA-256 im Manifest = WebCrypto-SHA-256 jeder Datei')
-    ok(any(x['name'] == 'fehlende-belege.json' and x.get('fehlt') for x in m['dateien']), 'fehlende Quelle (noch keine fehlende-belege.json) ausdrücklich als „fehlt“ vermerkt')
+    ok(any(x['name'] == 'fehlende-belege.json' and x.get('fehlt') and x.get('notwendig') is False for x in m['dateien']), 'fehlende OPTIONALE Quelle (fehlende-belege.json) ausdrücklich als „optional, fehlt“ vermerkt')
+    ok(all(x.get('notwendig') is True and not x.get('fehlt') for x in m['dateien'] if x['name'] in ('kuhtiq-daten.json', 'register.json', 'einstellungen.json')), 'notwendige Dateien als notwendig gekennzeichnet und vorhanden')
     nr = m.get('nummern', [])
     ok(len(nr) == 1 and nr[0]['nummer'] and len(nr[0].get('pdf_sha256') or '') == 64 and 'Testkunde' not in json.dumps(m), f'Nummern-Bestandsliste mit PDF-Prüfsumme, ohne Kundendaten ({nr})')
     ok(m['belegdateien'][0]['md5_aenderungserkennung'] and m['vorgaenger'] is None and m['server'] == 24, 'Belegdateien nur mit MD5 (Änderungserkennung); erste Sicherung ohne Vorgänger; Server 24')
@@ -73,12 +77,13 @@ def b1(browser, base):
     gesp = p.evaluate('() => Object.keys(GsAttrappe.ST.gesperrt || {})')
     ok(set(gesp) == {v['id'] for v in d.values()}, 'Schreibsperre für alle 4 Dateien gesetzt')
     L = json.loads(props(p)['lauf:sicherung'])
-    ok(L['ok'] and L['schreibsperre'] is True and L['geprueft'] == 1 and L['abweichungen'] == 0, f'Lebenszeichen Sicherung: ok, geprüft, 0 Abweichungen ({L})')
+    ok(L['ok'] and L['schreibsperre'] is True and L['geprueft'] == 1 and L['abweichungen'] == 0 and L['vollstaendig'] is True and m['vollstaendig'] is True and m['schema'] == 2, f'Lebenszeichen Sicherung: ok, vollständig, geprüft, 0 Abweichungen ({L})')
     # zweimal am selben Tag → keine zweite Sicherung
     n0 = p.evaluate('() => [...GsAttrappe.ST.ordner].filter(o => o.startsWith("' + SICH + '/Tag ")).length')
+    L0 = props(p)['lauf:sicherung']
     p.evaluate('GsAttrappe.taeglich()')
     n1 = p.evaluate('() => [...GsAttrappe.ST.ordner].filter(o => o.startsWith("' + SICH + '/Tag ")).length')
-    ok(n0 == n1 == 1 and json.loads(props(p)['lauf:sicherung']).get('schon'), 'zweiter Lauf am selben Tag legt keine zweite Sicherung an')
+    ok(n0 == n1 == 1 and props(p)['lauf:sicherung'] == L0, 'zweiter Lauf am selben Tag legt keine zweite Sicherung an, Lebenszeichen der Sicherung bleibt unverändert')
     # Verkettung: heutige Sicherung wird „gestern“, neuer Lauf
     p.evaluate(UMBENENNEN, [tag, SICH + '/Tag 2000-01-02'])
     alt_sha = props(p)['manifest:letzt'].split('|')[1]
@@ -87,14 +92,14 @@ def b1(browser, base):
     m2 = json.loads(p.evaluate(ORDNER, tag)['manifest.json']['text'])
     ok(m2['vorgaenger'] == {'ordner': 'Tag 2000-01-02', 'sha256': alt_sha}, 'neues Manifest verweist auf SHA-256 des vorigen (Kette)')
     L = json.loads(props(p)['lauf:sicherung'])
-    ok(L['ok'] and L['schreibsperre'] is False, 'ohne Drive-Dienst: Sicherung trotzdem gültig, Lebenszeichen sagt „ohne Schreibsperre“')
+    ok(L['ok'] and L['schreibsperre'] is False and 'Schreibsperre' in L['warnungen'], 'ohne Drive-Dienst: Sicherung trotzdem gültig, Lebenszeichen sagt „ohne Schreibsperre“ (Warnung)')
     r = p.evaluate('GsAttrappe.pruefen(14)')
     ok(r['geprueft'] == 2 and r['abweichungen'] == [], f'Prüfung: 2 Sicherungen, Kette intakt ({r})')
     # absichtlich veränderte Datei / verändertes Manifest
     p.evaluate('''() => { const d = Object.values(GsAttrappe.ST.dateien).find(x => x.ordner.endsWith('Tag 2000-01-02') && x.name === 'register.json'); d.bytes = new TextEncoder().encode('[]'); }''')
     r = p.evaluate('GsAttrappe.pruefen(14)')
     ok(any('register.json verändert' in a for a in r['abweichungen']), f'veränderte Sicherungsdatei erkannt ({r["abweichungen"]})')
-    p.evaluate('''() => { const d = Object.values(GsAttrappe.ST.dateien).find(x => x.ordner.endsWith('Tag 2000-01-02') && x.name === 'manifest.json'); d.bytes = new TextEncoder().encode(new TextDecoder().decode(d.bytes).replace('"schema": 1', '"schema":1')); }''')
+    p.evaluate('''() => { const d = Object.values(GsAttrappe.ST.dateien).find(x => x.ordner.endsWith('Tag 2000-01-02') && x.name === 'manifest.json'); d.bytes = new TextEncoder().encode(new TextDecoder().decode(d.bytes).replace('"schema": 2', '"schema":2')); }''')
     r = p.evaluate('GsAttrappe.pruefen(14)')
     ok(any('Kette unterbrochen' in a for a in r['abweichungen']), 'verändertes Manifest bricht die Kette – erkannt')
     rr = roh(p, {'key': KEY, 'cmd': 'sicherungPruefen', 'tage': 14})
@@ -109,10 +114,11 @@ def b1(browser, base):
 def b2(browser, base):
     print('B2. Aufbewahrung der Tagessicherungen (M-A07)')
     ctx, p = neue_seite(browser, base)
-    # 40 frühere Tagessicherungen: 01.10.–09.11.2026
-    p.evaluate('''() => { const S = GsAttrappe.ST; S.ordner.add('KUHTIQ Belege'); S.ordner.add('KUHTIQ Belege/Sicherungen Server');
-      for (let i = 0; i < 40; i++) { const d = new Date(2026, 9, 1 + i), t = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'), o = 'KUHTIQ Belege/Sicherungen Server/Tag ' + t;
-        S.ordner.add(o); S.dateien['alt' + i] = { name: 'manifest.json', typ: 'application/json', bytes: new TextEncoder().encode('{"schema":1,"dateien":[]}'), ordner: o }; } }''')
+    # 40 frühere, echte und verkettete Tagessicherungen: 01.10.–09.11.2026 (Korrektur: das Aufräumen setzt eine fehlerfrei geprüfte Kette voraus)
+    p.evaluate(ONEDRIVE); p.evaluate(RECHNUNG, 'Aufbewahrung'); p.evaluate('() => syncNow()')
+    warten(p, '() => Object.values(GsAttrappe.ST.dateien).some(d => d.name === "kuhtiq-daten.json")')
+    p.evaluate('''() => GsAttrappe.beleg({ id: 'e1', datum: '2026-12-02', lieferant: 'L', status: 'neu' })''')
+    alte_sicherungen(p, 40)
     # Sperre belegt → keine Sicherung → nichts gelöscht
     p.evaluate('() => { GsAttrappe.ST.sperreBelegt = true; }')
     p.evaluate('GsAttrappe.taeglich()')
@@ -125,8 +131,13 @@ def b2(browser, base):
     heute = p.evaluate(HEUTE)
     ok(len(tage) == 31 and tage[-1] == heute and '2026-10-01' in tage and '2026-10-02' not in tage and '2026-10-11' not in tage and '2026-10-12' in tage,
        f'30 neueste + erste des Monats bleiben, 10 alte im Papierkorb ({len(tage)}: {tage[:3]} …)')
-    ok(json.loads(props(p)['lauf:sicherung'])['entfernt'] == 10, 'Anzahl entfernter Sicherungen im Lebenszeichen')
+    L = json.loads(props(p)['lauf:sicherung'])
+    ok(L['entfernt'] == 10 and L['aufraeumen'] == 'ja', 'Anzahl entfernter Sicherungen im Lebenszeichen (Aufräumen erst nach geprüfter neuer Sicherung)')
+    weg = json.loads(props(p).get('manifest:entfernt', '[]'))
+    ok(len(weg) == 10 and 'Tag 2026-10-02' in weg, 'planmäßig entfernte Sicherungen werden vermerkt (manifest:entfernt)')
     ok(p.evaluate('() => Object.values(GsAttrappe.ST.dateien).filter(d => d.ordner === "#papierkorb" && d.name === "manifest.json").length') == 10, 'entfernte Sicherungen liegen im Drive-Papierkorb (wiederherstellbar)')
+    r = p.evaluate('GsAttrappe.pruefen(60)')
+    ok(r['ok'] and any('planmäßig aufgeräumt' in h for h in r['hinweise']), f'nach dem Aufräumen: Prüfung über alle Sicherungen fehlerfrei, entfernte Vorgänger nur als „planmäßig aufgeräumt“ ({r["abweichungen"][:2]})')
     ctx.close()
 
 
@@ -230,7 +241,7 @@ def b6(browser, base):
     B = '''([z, g, minuten]) => { const j = Date.now(), iso = m => new Date(j - m * 60000).toISOString();
       const fix = o => { if (o && typeof o === 'object') for (const k in o) { if (k === 'zeit' && typeof o[k] === 'number') o[k] = iso(o[k]); else fix(o[k]); } return o; };
       return systemBewerten(fix(z), g, j); }'''
-    gut = {'lauf': {'sammeln': {'zeit': 10, 'ok': True, 'dauer': 2000}, 'taeglich': {'zeit': 600, 'ok': True}, 'sicherung': {'zeit': 600, 'ok': True, 'ordner': 'Tag x', 'schreibsperre': True}, 'aufraeumen': {'zeit': 600, 'ok': True, 'sperren': 0}},
+    gut = {'lauf': {'sammeln': {'zeit': 10, 'ok': True, 'dauer': 2000}, 'taeglich': {'zeit': 600, 'ok': True}, 'sicherung': {'zeit': 600, 'ok': True, 'ordner': 'Tag x', 'schreibsperre': True, 'vollstaendig': True, 'geprueft': 1}, 'aufraeumen': {'zeit': 600, 'ok': True, 'sperren': 0}},
            'windows': {'KAI-PC-NEU': {'zeit': 5, 'ok': True, 'belege': 103}, 'SURFACE8PRO-HUM': {'zeit': 3000, 'ok': True}}, 'fehler24': 0, 'fehlversuche': {'stunde': 0}}
     r = p.evaluate(B, [gut, [], 0])
     am = {z['key']: z['ampel'] for z in r['zeilen']}
@@ -275,6 +286,9 @@ def b7(browser, base):
     print('B7. Systemzustand in der App (M-A05, M-A10)')
     ctx, p = neue_seite(browser, base)
     p.evaluate(ONEDRIVE)
+    p.evaluate(RECHNUNG, 'Systemzustand'); p.evaluate('() => syncNow()')
+    warten(p, '() => Object.values(GsAttrappe.ST.dateien).some(d => d.name === "kuhtiq-daten.json")')
+    p.evaluate('''() => GsAttrappe.beleg({ id: 'e1', datum: '2026-12-02', lieferant: 'L', status: 'neu' })''')
     p.evaluate('GsAttrappe.sammelnLauf()')
     p.evaluate('GsAttrappe.taeglich()')
     roh(p, {'key': KEY, 'cmd': 'lebenszeichen', 'rechner': 'KAI-PC-NEU', 'ergebnis': {'ok': True, 'belege': 5, 'skript': '2'}})
@@ -290,7 +304,7 @@ def b7(browser, base):
     ok(am.get('sammeln') == 'gruen' and am.get('taeglich') == 'gruen' and am.get('sicherung') == 'gruen' and am.get('win:KAI-PC-NEU') == 'gruen' and am.get('win:SURFACE8PRO-HUM') == 'rot', f'Einstellungen › Systemzustand: Routinen grün, gestoppter Rechner rot ({am})')
     ok(p.evaluate('() => !!window.__xss') is False and p.evaluate('() => !document.querySelector("#systembox img")'), 'eingeschleuster Text aus der GESTOPPT-Datei wird nicht ausgeführt')
     ok('DATEV-Freitags-Automatik: aus' in p.inner_text('#systembox'), 'DATEV-Freitags-Automatik als „aus“ angezeigt')
-    p.click('[data-act="system-sicherung"]')
+    p.evaluate('() => document.querySelector(\'[data-act="system-sicherung"]\').click()')  # per Skript: nach dem Anlegen einer Rechnung liegt ggf. ein Fenster darüber
     p.wait_for_selector('[data-sys-pruefung]', timeout=15000)
     ok('Tagessicherung(en) geprüft' in p.inner_text('[data-sys-pruefung]'), 'Knopf „Tagessicherungen prüfen“ zeigt das Ergebnis')
     # Stopp aufgehoben (Datei weg) → kein Hinweis mehr
@@ -354,18 +368,215 @@ def b10(browser, base):
     ok(all(x in o for x in ['GESTOPPT', 'Letzter Lauf', 'Meldung ', 'Log (']), 'Stopp sichtbar: Datei, „Letzter Lauf“, Windows-Meldung, Protokoll')
     for n, t in (('einrichten.ps1', e), ('wieder-starten.ps1', w)):
         ok(t.index('Remove-Item') > t.index("if (-not $r.ok)"), f'{n}: Stopp wird erst nach erfolgreichem Verbindungstest aufgehoben')
-    ok('function Sicher' in o and "Add-Content -LiteralPath $Log -Value $z" in o and '(Sicher $t)' in o, 'Protokoll/Meldungen laufen durch „Sicher“ (Links und lange Kennungen geschwärzt)')
+    ok('function Sicher' in o and "Add-Content -LiteralPath $Log -Value $z" in o and '(Sicher $t)' in o, 'Protokoll/Meldungen laufen durch „Sicher“ (Schlüssel, Links und lange Kennungen geschwärzt)')
     ok('Log ($key' not in o + e + w and 'Write-Host $key' not in e + w and 'Write-Host $link' not in e, 'Schlüssel/Link werden nie ausgegeben')
     ok("'SendToRecycleBin'" in o and 'Remove-Item -LiteralPath $ziel' not in o, 'Aufräumen alter Sicherungen nur in den Papierkorb')
     ok("rechner = $Rechner" in o and "rechner = $Rechner" in e and "rechner = $Rechner" in w, 'Rechnername wird mitgesendet (Server wertet ihn nur als „angegeben“)')
     ok(os.path.exists(os.path.join(A, 'Wieder starten.cmd')) and 'wieder-starten.ps1' in lies('Wieder starten.cmd'), '„Wieder starten.cmd“ vorhanden')
 
 
+# ---------- Gegenproben zur ChatGPT-Gegenprüfung 19.12. (Korrekturen M-A04, M-A07, M-A10, Systemzustand) ----------
+NOTW = "() => GsAttrappe.beleg({ id: 'e1', datum: '2026-12-02', lieferant: 'L', status: 'neu' })"
+TAGE = '() => [...GsAttrappe.ST.ordner].filter(o => o.startsWith("' + SICH + '/")).map(o => o.slice(' + str(len(SICH) + 1) + ')).sort()'
+FP = "() => { const d = Object.values(GsAttrappe.ST.dateien).find(x => x.name === 'Fehlerprotokoll.txt'); return d ? new TextDecoder().decode(d.bytes) : ''; }"
+WEG = '(o) => { [...GsAttrappe.ST.ordner].filter(x => x === o || x.startsWith(o + "/")).forEach(x => GsAttrappe.ST.ordner.delete(x)); Object.values(GsAttrappe.ST.dateien).forEach(d => { if (d.ordner === o) d.ordner = "#papierkorb"; }); }'
+
+
+def app_daten(p, text='Gegenprobe'):
+    p.evaluate(ONEDRIVE); p.evaluate(RECHNUNG, text); p.evaluate('() => syncNow()')
+    warten(p, '() => Object.values(GsAttrappe.ST.dateien).some(d => d.name === "kuhtiq-daten.json")')
+
+
+def alte_sicherungen(p, n):
+    """n echte, verkettete Tagessicherungen 01.10.2026 ff. erzeugen (Server-Code wie im Betrieb). Entstehen in einem Vorrat-Ordner,
+    damit das Aufräumen beim Erzeugen nichts entfernt, und werden danach nach „Sicherungen Server“ verschoben."""
+    heute = p.evaluate(HEUTE)
+    namen = []
+    for i in range(n):
+        t = p.evaluate('(i) => { const d = new Date(2026, 9, 1 + i); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }', i)
+        p.evaluate('GsAttrappe.taeglich()')
+        p.evaluate(UMBENENNEN, [SICH + '/Tag ' + heute, 'KUHTIQ Belege/Vorrat/Tag ' + t])
+        p.evaluate('(a) => { const P = GsAttrappe.ST.props; P["manifest:letzt"] = a + "|" + P["manifest:letzt"].split("|")[1]; delete P["manifest:tag"]; }', 'Tag ' + t)
+        namen.append('Tag ' + t)
+    for x in namen:
+        p.evaluate(UMBENENNEN, ['KUHTIQ Belege/Vorrat/' + x, SICH + '/' + x])
+    return namen
+
+
+def b11(browser, base):
+    print('B11. Gegenproben Korrektur Tagessicherung (M-A04) – notwendige Dateien, fehlende Sicherung, Prüfung ohne Sicherung, Merker unter Sperre')
+    ctx, p = neue_seite(browser, base)
+    heute = p.evaluate(HEUTE)
+    # 1. Prüfung ohne jede Sicherung: nie „erfolgreich“
+    r = p.evaluate('GsAttrappe.pruefen(14)')
+    ok(r['geprueft'] == 0 and r['ok'] is False and r['abweichungen'] == [], f'ohne Sicherung: 0 geprüft, ok = false, keine Erfolgsmeldung ({r})')
+    # 2. kuhtiq-daten.json fehlt → unvollständig, Fehler, kein Merker
+    p.evaluate(NOTW)
+    p.evaluate('GsAttrappe.taeglich()')
+    P = props(p); L = json.loads(P['lauf:sicherung'])
+    t = p.evaluate(TAGE)
+    ok(not L['ok'] and 'kuhtiq-daten.json fehlt' in L.get('fehler', '') and 'manifest:tag' not in P and 'manifest:letzt' not in P, f'kuhtiq-daten.json fehlt → Fehler, Sicherung nicht als fertig markiert ({L.get("fehler")})')
+    ok(('Tag ' + heute) not in t and any(x.startswith('Tag ' + heute + ' (unvollständig') for x in t), f'unvollständige Sicherung liegt beiseite („… (unvollständig …)“), nie als „Tag {heute}“ ({t})')
+    r = p.evaluate('GsAttrappe.pruefen(14)')
+    ok(r['geprueft'] == 0 and r['ok'] is False, 'unvollständige Sicherung zählt bei der Prüfung nicht als Sicherung')
+    am = p.evaluate('(l) => systemBewerten({ lauf: { sicherung: l } }, [], Date.now()).zeilen.find(z => z.key === "sicherung").ampel', L)
+    ok(am == 'rot', f'App: Sicherung unvollständig → rot ({am})')
+    # 3. kuhtiq-daten.json kein gültiges JSON → ebenfalls Fehler
+    p.evaluate("() => { const S = GsAttrappe.ST; S.ordner.add('KUHTIQ Belege'); S.dateien['kaputt'] = { name: 'kuhtiq-daten.json', typ: 'application/json', bytes: new TextEncoder().encode('{kaputt'), ordner: 'KUHTIQ Belege' }; }")
+    p.evaluate('GsAttrappe.taeglich()')
+    L = json.loads(props(p)['lauf:sicherung'])
+    ok(not L['ok'] and 'kein gültiges JSON' in L.get('fehler', '') and 'manifest:tag' not in props(p), f'ungültige kuhtiq-daten.json → Fehler, nicht fertig ({L.get("fehler")})')
+    ok(not p.errors, 'keine Skriptfehler ' + ' | '.join(p.errors[:2]))
+    ctx.close()
+
+    # 4. Neuester Sicherungsordner fehlt vollständig, obwohl manifest:letzt gesetzt ist → Fehler (vorher: 0 Abweichungen)
+    ctx, p = neue_seite(browser, base)
+    app_daten(p); p.evaluate(NOTW)
+    p.evaluate('GsAttrappe.taeglich()')
+    ok(json.loads(props(p)['lauf:sicherung'])['ok'], 'Ausgangslage: vollständige Sicherung von heute')
+    p.evaluate(WEG, SICH + '/Tag ' + heute)
+    r = p.evaluate('GsAttrappe.pruefen(14)')
+    ok(r['ok'] is False and any('neueste Tagessicherung fehlt' in a for a in r['abweichungen']), f'Sicherungsordner fehlt komplett → Abweichung „neueste Tagessicherung fehlt“ ({r["abweichungen"]})')
+    # 5. Ordner wieder da, aber ohne manifest.json → Fehler
+    p.evaluate('(o) => { const S = GsAttrappe.ST; S.ordner.add(o); S.dateien["x1"] = { name: "register.json", typ: "application/json", bytes: new TextEncoder().encode("[]"), ordner: o }; }', SICH + '/Tag ' + heute)
+    r = p.evaluate('GsAttrappe.pruefen(14)')
+    ok(r['ok'] is False and any('manifest.json fehlt' in a for a in r['abweichungen']), f'neuestes Manifest fehlt trotz Merker → Abweichung ({r["abweichungen"]})')
+    ok(not p.errors, 'keine Skriptfehler ' + ' | '.join(p.errors[:2]))
+    ctx.close()
+
+    # 6. Merker unter der Sperre erneut prüfen: ein paralleler Lauf wird fertig, während dieser auf die Sperre wartet
+    ctx, p = neue_seite(browser, base)
+    app_daten(p); p.evaluate(NOTW)
+    p.evaluate('GsAttrappe.taeglich()')
+    vorher = p.evaluate(ORDNER, SICH + '/Tag ' + heute)['manifest.json']['text']
+    P0 = props(p)
+    p.evaluate("() => { const S = GsAttrappe.ST, tag = S.props['manifest:tag']; delete S.props['manifest:tag']; S.beiSperre = () => { S.props['manifest:tag'] = tag; }; }")
+    p.evaluate('GsAttrappe.taeglich()')
+    nachher = p.evaluate(ORDNER, SICH + '/Tag ' + heute)['manifest.json']['text']
+    ok(vorher == nachher and props(p)['manifest:letzt'] == P0['manifest:letzt'] and p.evaluate(TAGE) == ['Tag ' + heute], 'paralleler Lauf: Merker unter der Sperre erkannt, fertige Sicherung NICHT ersetzt')
+    # 7. Fertige Sicherung ohne Merker (Abbruch zwischen Umbenennen und Merker) → übernommen, nicht ersetzt
+    p.evaluate('() => { const S = GsAttrappe.ST; delete S.props["manifest:tag"]; delete S.props["manifest:letzt"]; }')
+    p.evaluate('GsAttrappe.taeglich()')
+    nachher = p.evaluate(ORDNER, SICH + '/Tag ' + heute)['manifest.json']['text']
+    ok(vorher == nachher and props(p)['manifest:letzt'] == P0['manifest:letzt'] and props(p)['manifest:tag'] == heute and p.evaluate(TAGE) == ['Tag ' + heute], 'fertige Sicherung ohne Merker wird übernommen (Merker gesetzt), nicht ersetzt')
+    # 8. sicherungHolen / systemzustand liefern den Referenzwert des neuesten Manifests
+    h = roh(p, {'key': KEY, 'cmd': 'sicherungHolen'}); z = roh(p, {'key': KEY, 'cmd': 'systemzustand'})['zustand']
+    ref = P0['manifest:letzt'].split('|')[1]
+    ok(h['manifestSha'] == ref and z['manifestSha'] == ref and z['manifest'] == 'Tag ' + heute, 'Referenz-SHA-256 des Manifests für die Windows-Kopie (sicherungHolen + systemzustand)')
+    ok(not p.errors, 'keine Skriptfehler ' + ' | '.join(p.errors[:2]))
+    ctx.close()
+
+
+def b12(browser, base):
+    print('B12. Gegenproben Aufräumen (M-A07) – nur nach geprüfter Sicherung, planmäßig vs. unerwartet verschwunden')
+    ctx, p = neue_seite(browser, base)
+    app_daten(p); p.evaluate(NOTW)
+    alte_sicherungen(p, 40)
+    VERSTECK = '(z) => { Object.values(GsAttrappe.ST.dateien).forEach(d => { if (d.name === "kuhtiq-daten.json" && d.ordner === (z ? "KUHTIQ Belege" : "versteckt")) d.ordner = z ? "versteckt" : "KUHTIQ Belege"; }); }'
+    p.evaluate(VERSTECK, True)
+    p.evaluate('GsAttrappe.taeglich()')
+    n = len([x for x in p.evaluate(TAGE) if len(x) == 14])
+    ok(n == 40, f'heutige Sicherung unvollständig (kuhtiq-daten.json fehlt) → kein alter Ordner gelöscht ({n})')
+    # heutige Sicherung vollständig, aber Prüfung findet Abweichung (veränderte Sicherung im Prüfbereich) → Aufräumen ausgesetzt
+    p.evaluate(VERSTECK, False)
+    p.evaluate("() => { const d = Object.values(GsAttrappe.ST.dateien).find(x => x.ordner.endsWith('Tag 2026-11-09') && x.name === 'register.json'); d.bytes = new TextEncoder().encode('[1]'); }")
+    p.evaluate('GsAttrappe.taeglich()')
+    L = json.loads(props(p)['lauf:sicherung'])
+    n = len([x for x in p.evaluate(TAGE) if len(x) == 14])
+    ok(L['aufraeumen'] == 'ausgesetzt' and L['entfernt'] == 0 and n == 41 and not L['ok'], f'Prüfung mit Abweichung → Aufräumen ausgesetzt, nichts gelöscht ({n}, {L.get("abweichungen")} Abw.)')
+    ctx.close()
+
+    # planmäßig aufgeräumter Vorgänger = Hinweis; unerwartet verschwundener Vorgänger = Abweichung
+    ctx, p = neue_seite(browser, base)
+    app_daten(p); p.evaluate(NOTW)
+    alte_sicherungen(p, 2)
+    p.evaluate('GsAttrappe.taeglich()')
+    r = p.evaluate('GsAttrappe.pruefen(14)')
+    ok(r['ok'] and r['geprueft'] == 3, f'Kette aus 3 Sicherungen in Ordnung ({r["abweichungen"]})')
+    p.evaluate(WEG, SICH + '/Tag 2026-10-01')
+    r = p.evaluate('GsAttrappe.pruefen(14)')
+    ok(r['ok'] is False and any('fehlt unerwartet' in a for a in r['abweichungen']), f'Vorgänger unerwartet verschwunden → Abweichung ({r["abweichungen"]})')
+    p.evaluate('() => { GsAttrappe.ST.props["manifest:entfernt"] = JSON.stringify(["Tag 2026-10-01"]); }')
+    r = p.evaluate('GsAttrappe.pruefen(14)')
+    ok(r['ok'] and any('planmäßig aufgeräumt' in h for h in r['hinweise']), f'planmäßig aufgeräumter Vorgänger → nur Hinweis ({r["hinweise"]})')
+    ok(not p.errors, 'keine Skriptfehler ' + ' | '.join(p.errors[:2]))
+    ctx.close()
+
+
+def b13(browser, base):
+    print('B13. Gegenproben Sicherheitsüberwachung (M-A10) und Anzeige (Schreibsperre, Windows gesamt, Zwischenspeicher)')
+    ctx, p = neue_seite(browser, base)
+    # echter 24-stelliger Schlüssel als Befehl / Rechnername einer abgewiesenen Anfrage → nie im Protokoll
+    roh(p, {'key': 'falsch', 'cmd': KEY, 'rechner': KEY})  # Schlüssel als Befehl und Rechnername
+    roh(p, {'key': 'falsch', 'cmd': 'ping', 'rechner': 'X' + KEY[:14]})  # gültiger Name (15 Zeichen), kein Schlüssel
+    roh(p, {'key': 'falsch', 'cmd': 'eingang', 'rechner': 'KAI-PC-NEU'})
+    t = p.evaluate(FP)
+    ok(KEY not in t, 'Schlüssel als Befehl/Rechnername einer falschen Anfrage erscheint nicht im Fehlerprotokoll')
+    c = p.evaluate('() => GsAttrappe.ST.cache["fehl:zeiten"] || ""')
+    l = [z[1:] for z in json.loads(c)]
+    ok(l == [['unbekannt', 'ungueltig'], ['ping', 'X' + 'k' * 14], ['eingang', 'KAI-PC-NEU']] and 'Befehl unbekannt, Rechner angegeben: ungueltig' in t, f'nur bekannte Befehle und gültige Rechnernamen werden erfasst ({l})')
+    ok(KEY not in c and KEY[:15] not in c, 'Schlüssel (auch Teilstücke) nicht im Zwischenspeicher-Zähler')
+    # Schlüssel in einer Fehlermeldung des Servers wird geschwärzt
+    rr = roh(p, {'key': KEY, 'cmd': 'lebenszeichen', 'rechner': ''})
+    p.evaluate('(k) => { GsAttrappe.ST.props["lauf:win:" + "X"] = "1"; }', KEY)
+    rr = roh(p, {'key': KEY, 'cmd': 'get', 'pfad': ['a' + KEY + '/b']})
+    t = p.evaluate(FP)
+    ok(not rr['ok'] and 'Befehl get' in t and KEY not in t, 'Fehlermeldung mit Schlüssel im Text: Schlüssel im Protokoll ausdrücklich entfernt')
+    z = roh(p, {'key': KEY, 'cmd': 'systemzustand'})['zustand']
+    ok('Erkennungshinweis' in z.get('fehlversucheHinweis', ''), 'Systemzustand kennzeichnet den Fehlversuch-Zähler als Erkennungshinweis')
+    ctx.close()
+
+    ctx, p = neue_seite(browser, base, server=False)
+    gut = {'lauf': {'sammeln': {'zeit': 10, 'ok': True}, 'taeglich': {'zeit': 600, 'ok': True}, 'sicherung': {'zeit': 600, 'ok': True, 'vollstaendig': True, 'geprueft': 2, 'schreibsperre': True}, 'aufraeumen': {'zeit': 600, 'ok': True}},
+           'windows': {'KAI-PC-NEU': {'zeit': 5, 'ok': True}, 'SURFACE8PRO-HUM': {'zeit': 3000, 'ok': True}}, 'fehler24': 0, 'fehlversuche': {'stunde': 0}}
+    B = '''([z, bekannt]) => { const j = Date.now(), iso = m => new Date(j - m * 60000).toISOString();
+      const fix = o => { if (o && typeof o === 'object') for (const k in o) { if (k === 'zeit' && typeof o[k] === 'number') o[k] = iso(o[k]); else fix(o[k]); } return o; };
+      const r = systemBewerten(fix(z), [], j, bekannt); const m = {}; r.zeilen.forEach(x => { m[x.key] = x; }); return { gesamt: r.gesamt, m }; }'''
+    r = p.evaluate(B, [gut, True])
+    ok(r['m']['sicherung']['ampel'] == 'gruen' and r['m']['windows']['ampel'] == 'gruen' and 'mindestens ein Rechner' in r['m']['windows']['text'] and 'nicht den Zustand aller Geräte' in r['m']['windows']['text'], 'Windows gesamt grün nur mit Hinweis „mindestens ein Rechner, nicht alle Geräte“')
+    z = json.loads(json.dumps(gut)); z['lauf']['sicherung']['schreibsperre'] = False
+    r = p.evaluate(B, [z, True])
+    ok(r['m']['sicherung']['ampel'] == 'gelb' and r['gesamt'] == 'gelb' and 'ohne Schreibsperre' in r['m']['sicherung']['text'], f'fehlende Schreibsperre → gelb, nicht grün ({r["m"]["sicherung"]["text"][:60]})')
+    z = json.loads(json.dumps(gut)); del z['lauf']['sicherung']['vollstaendig']
+    ok(p.evaluate(B, [z, True])['m']['sicherung']['ampel'] == 'rot', 'Sicherung ohne Nachweis „vollständig“ → nie grün')
+    z = json.loads(json.dumps(gut)); z['lauf']['sicherung']['geprueft'] = 0
+    ok(p.evaluate(B, [z, True])['m']['sicherung']['ampel'] == 'rot', 'Sicherung ohne geprüfte Sicherung → nie grün')
+    r = p.evaluate(B, [gut, False])
+    ok('Stoppzustand' in r['m']['windows']['text'] and 'Stoppzustand unbekannt' in r['m']['win:SURFACE8PRO-HUM']['text'], 'ohne OneDrive-Ordner: Stoppzustand ausdrücklich „unbekannt“')
+    ok('Erkennungshinweis' in r['m']['zugriff']['text'], 'Fehlversuche als Erkennungshinweis gekennzeichnet')
+    ok(not p.errors, 'keine Skriptfehler ' + ' | '.join(p.errors[:2]))
+    ctx.close()
+
+
+def b14(browser, base):
+    print('B14. Windows-Automatik 2.1 – statische Gegenproben (M-A04/05/10; PowerShell in der Testumgebung nicht ausführbar)')
+    import re
+    A = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'automatik')
+    o = open(os.path.join(A, 'onedrive-ablage.ps1'), encoding='utf-8-sig').read()
+    k = o[o.index('function SicherungKopieren'):o.index('# M-A05: Wächter')]
+    ok("('.laden ' + $name + ' ' + $Rechner)" in k and "$ziel + '.laden'" not in o, 'eigener temporärer Ordner je Rechner (kein gemeinsames „.laden“)')
+    ok('[IO.Directory]::Move($tmp, $ziel)' in k and 'DeleteDirectory($ziel' not in k and 'Remove-Item -LiteralPath $ziel' not in k, 'Veröffentlichung ohne Ersetzen: vorhandener Zielordner wird nie gelöscht (Move scheitert → vorhandene Kopie prüfen)')
+    rm = re.findall(r'Remove-Item -LiteralPath (\$\w+)', k)
+    ok(set(rm) <= {'$tmp', '$AbwDatei'}, f'gelöscht wird nur der eigene temporäre Ordner ({sorted(set(rm))})')
+    ok('function Zustaendig' in o and 'Sicherungsrechner.txt' in o and 'if (-not $zust) { return }' in k, 'nur EIN zuständiger Sicherungsrechner legt ab und räumt auf; andere prüfen nur')
+    ok("(Sha256Datei $mf) -ne $refSha" in o and 'manifestSha' in k and 'notwendig' in o, 'Manifest-SHA-256 gegen Referenzwert des Servers; notwendige Dateien geprüft')
+    ok(k.index('SicherungPruefenLokal $ziel $ref') < k.index("Srv 'sicherungHolen'") and "Join-Path $ziel 'manifest.json')) { return }" not in k, 'vorhandene Sicherung wird per Prüfsummen geprüft (nicht nur „manifest.json vorhanden“)')
+    ok('Rename-Item -LiteralPath $ziel' in k and 'fehlerhaft' in k, 'fehlerhafte vorhandene Kopie wird beiseitegelegt, nicht gelöscht')
+    ok(k.index('$nach = @(SicherungPruefenLokal $ziel $ref)') < k.index('# M-A07 Aufbewahrung'), 'Aufräumen erst nach erneut geprüfter neuer Sicherung')
+    # Schwärzung: alte Regel (ab 30 Zeichen) ließ den 24-stelligen Schlüssel durch; neue entfernt ihn ausdrücklich
+    sch = 'Ab3dE5gH7jK9mN1pQ3sT5vW7'
+    alt = re.sub(r'[A-Za-z0-9_-]{30,}', '<...>', 'Fehler key=' + sch)
+    neu = re.sub(r'[A-Za-z0-9_-]{20,}', '<...>', ('Fehler key=' + sch).replace(sch, '<Schluessel>'))
+    ok(sch in alt and sch not in neu, 'Gegenprobe: 24-stelliger Schlüssel – alte Schwärzung versagt, neue entfernt ihn')
+    ok("$t.Replace([string]$script:V.key, '<Schluessel>')" in o and '[A-Za-z0-9_-]{20,}' in o, 'Sicher(): tatsächlicher Schlüssel ausdrücklich entfernt + Kennungen ab 20 Zeichen')
+    ok('$Rechner.Length -gt 15' in o, 'Rechnername auf Windows-Länge (15) begrenzt – passt zur Server-Prüfung')
+
+
 def main():
     srv, base = server_starten()
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
-        for t in (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10):
+        for t in (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14):
             try:
                 t(browser, base)
             except Exception as e:

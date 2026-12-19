@@ -17,16 +17,18 @@
   }
   function datei(id) {
     const d = ST.dateien[id]; if (!d) throw new Error('Datei fehlt: ' + id);
-    return { getId: () => id, getName: () => d.name, setName: n => { d.name = n; }, getMimeType: () => d.typ, moveTo: o => { d.ordner = o._pfad; }, setTrashed: () => { d.ordner = '#papierkorb'; }, setContent: t => { d.bytes = enc(t); }, getBlob: () => blob(d.bytes, d.typ, d.name), getParents: () => it([ordner(d.ordner)]), makeCopy: (n, o) => { const id2 = neueId(); ST.dateien[id2] = { name: n, typ: d.typ, bytes: d.bytes, ordner: o._pfad }; return datei(id2); } };
+    return { getId: () => id, getName: () => d.name, isTrashed: () => d.ordner === '#papierkorb', setName: n => { d.name = n; }, getMimeType: () => d.typ, moveTo: o => { d.ordner = o._pfad; }, setTrashed: () => { d.ordner = '#papierkorb'; }, setContent: t => { d.bytes = enc(t); }, getBlob: () => blob(d.bytes, d.typ, d.name), getParents: () => it([ordner(d.ordner)]), makeCopy: (n, o) => { const id2 = neueId(); ST.dateien[id2] = { name: n, typ: d.typ, bytes: d.bytes, ordner: o._pfad }; return datei(id2); } };
   }
   function ordner(pfad) {
     return {
-      _pfad: pfad, getId: () => 'o:' + pfad,
+      get _pfad() { return pfad; }, getId: () => 'o:' + pfad,
       getFoldersByName: n => it(ST.ordner.has(kind(pfad, n)) ? [ordner(kind(pfad, n))] : []),
       createFolder: n => { ST.ordner.add(kind(pfad, n)); return ordner(kind(pfad, n)); },
       getFilesByName: n => it(Object.keys(ST.dateien).filter(id => ST.dateien[id].ordner === pfad && ST.dateien[id].name === n).map(datei)),
       getFiles: () => it(Object.keys(ST.dateien).filter(id => ST.dateien[id].ordner === pfad).map(datei)),
       getName: () => pfad.split('/').pop(), // ab v24
+      isTrashed: () => !ST.ordner.has(pfad), // Korrektur 19.12.: Papierkorb-Ordner zählen nicht
+      setName: n => { const neu = kind(pfad.split('/').slice(0, -1).join('/'), n); [...ST.ordner].filter(o => o === pfad || o.startsWith(pfad + '/')).forEach(o => { ST.ordner.delete(o); ST.ordner.add(neu + o.slice(pfad.length)); }); Object.values(ST.dateien).forEach(d => { if (d.ordner === pfad || d.ordner.startsWith(pfad + '/')) d.ordner = neu + d.ordner.slice(pfad.length); }); pfad = neu; },
       getFolders: () => it([...ST.ordner].filter(o => o.startsWith(pfad + '/') && !o.slice(pfad.length + 1).includes('/')).map(ordner)),
       setTrashed: () => { [...ST.ordner].filter(o => o === pfad || o.startsWith(pfad + '/')).forEach(o => ST.ordner.delete(o)); Object.values(ST.dateien).forEach(d => { if (d.ordner === pfad || d.ordner.startsWith(pfad + '/')) d.ordner = '#papierkorb'; }); },
       createFile: (b, inhalt, typ) => { if (typeof b === 'string') b = blob(inhalt, typ, b); const id = neueId(); ST.dateien[id] = { name: b.getName(), typ: b.getContentType(), bytes: b._bytes, ordner: pfad }; return datei(id); }
@@ -62,10 +64,10 @@
   const zwei = n => String(n).padStart(2, '0');
   const google = {
     DriveApp: { getRootFolder: () => ordner(''), getFileById: datei },
-    Drive: { Files: { create: () => { throw new Error('keine Texterkennung im Test'); }, update: (meta, id) => { if (ST.ohneDriveDienst) throw new Error('Drive-Dienst aus (Test)'); (ST.gesperrt ||= {})[id] = meta; return {}; } } },
+    Drive: { Files: { create: () => { throw new Error('keine Texterkennung im Test'); }, update: (meta, id) => { if (ST.ohneDriveDienst) throw new Error('Drive-Dienst aus (Test)'); (ST.gesperrt ||= {})[id] = meta; return {}; }, get: (id) => { if (ST.ohneDriveDienst) throw new Error('Drive-Dienst aus (Test)'); const g = (ST.gesperrt || {})[id]; return { contentRestrictions: g ? g.contentRestrictions : [] }; } } },
     GmailApp: { getMessageById: m => ({ getThread: () => thread(ST.msgThread[m] || 't-' + m), markRead: () => { thread(ST.msgThread[m] || 't-' + m); ST.threads[ST.msgThread[m] || 't-' + m].gelesenMsg.add(m); }, getSubject: () => '', getPlainBody: () => '' }), getUserLabelByName: n => ST.labels.has(n) ? lbl(n) : null, createLabel: n => { ST.labels.add(n); return lbl(n); }, search: (q, s, n) => { ST.suchen.push(q); return ST.suche.slice(s || 0, (s || 0) + (n || 500)).map(thread); }, getAliases: () => ST.aliases.slice(), sendEmail: (an, betreff, text, o) => { if (ST.beiMail) ST.beiMail(ST.mails.length); ST.mails.push({ an, betreff, text, o: o || {} }); } },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in ST.props ? ST.props[k] : null), setProperty: (k, v) => { ST.props[k] = String(v); }, deleteProperty: k => { delete ST.props[k]; }, getProperties: () => ({ ...ST.props }) }) },
-    LockService: { getScriptLock: () => ({ waitLock: () => { }, tryLock: () => { ST.sperreVersuche = (ST.sperreVersuche || 0) + 1; return !ST.sperreBelegt; }, releaseLock: () => { } }) }, // ST.sperreBelegt = true: ein anderer Lauf hält die Sperre (Paket A)
+    LockService: { getScriptLock: () => ({ waitLock: () => { }, tryLock: () => { ST.sperreVersuche = (ST.sperreVersuche || 0) + 1; if (ST.beiSperre) { const h = ST.beiSperre; ST.beiSperre = null; h(); } return !ST.sperreBelegt; }, releaseLock: () => { } }) }, // ST.sperreBelegt = true: ein anderer Lauf hält die Sperre (Paket A)
     CacheService: { getScriptCache: () => ({ get: k => (k in ST.cache ? ST.cache[k] : null), put: (k, v) => { ST.cache[k] = String(v); } }) },
     Session: { getEffectiveUser: () => ({ getEmail: () => 'test@example.org' }) },
     ScriptApp: { getProjectTriggers: () => [{ getHandlerFunction: () => 'sammeln' }, { getHandlerFunction: () => 'taeglich' }] },

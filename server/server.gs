@@ -141,9 +141,9 @@ function fehlerMerken(wo, x, selten) {
   try {
     if (selten) { const c = CacheService.getScriptCache(), k = 'fp:' + wo; if (c.get(k)) return; c.put(k, '1', 600); }
     const zeit = Utilities.formatDate(new Date(), 'Europe/Berlin', 'yyyy-MM-dd HH:mm:ss');
-    const text = String((x && (x.stack || x.message)) || x).replace(/\s+/g, ' ').slice(0, 500);
+    const text = schwaerzen(String((x && (x.stack || x.message)) || x)).replace(/\s+/g, ' ').slice(0, 500);
     const f = datei([FEHLERDATEI]), alt = f ? f.getBlob().getDataAsString('UTF-8').split('\n').filter(String) : [];
-    alt.push(zeit + ' | ' + wo + ' | ' + text);
+    alt.push(zeit + ' | ' + schwaerzen(wo) + ' | ' + text);
     const neu = alt.slice(-300).join('\n') + '\n';
     if (f) f.setContent(neu); else ordner([], true).createFile(FEHLERDATEI, neu, 'text/plain');
   } catch (y) { }
@@ -160,10 +160,20 @@ function schluesselOk(k) {
 }
 // Fehlversuche zählen und protokollieren; bei vielen Fehlversuchen Warnmail an das eigene Konto.
 // Der Schlüssel hat ~140 Bit – Durchprobieren ist aussichtslos; die Zählung dient der Erkennung.
+// Gegenprüfung 19.12.: Der Zähler liegt im Zwischenspeicher (CacheService: begrenzt, nicht dauerhaft garantiert) – er ist ein
+// ERKENNUNGSHINWEIS, kein vollständiger Sicherheitsnachweis. Maßgeblich bleibt das Fehlerprotokoll.
 // Ab v24 (M-A10): echtes Stundenfenster (Zeitstempel je Fehlversuch statt eines Zählers, dessen Ablauf sich bei jedem Fehlversuch verlängerte).
 // Erste Warnung sofort bei Erreichen der Schwelle; danach am selben Tag nur bei neuem Befehl, neuer (angegebener) Quelle oder deutlichem Anstieg,
 // höchstens FEHL_MAILS_MAX je Tag. Der Rechnername kommt aus einer NICHT geprüften Anfrage und gilt nur als „angegeben“.
 function fehlBereinigen(s, n) { return String(s || '').replace(/[^\w-]/g, '').slice(0, n); }
+// Korrektur Gegenprüfung (M-A10): Befehl und Rechnername einer NICHT geprüften Anfrage werden nicht frei übernommen –
+// nur bekannte Befehlsnamen, nur Windows-taugliche Rechnernamen (max. 15 Zeichen). Ein 24-stelliger Schlüssel passt in keines davon.
+const BEFEHLE = ['ping', 'fehlerprotokoll', 'get', 'gibts', 'eingang', 'fehlend', 'systemzustand', 'lebenszeichen', 'sicherungHolen', 'sicherungPruefen', 'put', 'pdf', 'mail', 'eingangSammeln', 'eingangDatei', 'eingangSetzen', 'nachtrag', 'hochgeladen', 'ignorieren', 'zahlungSetzen', 'eingangAnalyse', 'zahlEinstellungen', 'lieferantenKorrigieren', 'datevEinstellungen', 'datevSenden', 'kennzahlen', 'wochenabschluss', 'lieferantenAnalyse'];
+function fehlBefehl(c) { return typeof c === 'string' && BEFEHLE.indexOf(c) >= 0 ? c : (c === undefined || c === null || c === '' ? '-' : 'unbekannt'); }
+function fehlQuelle(q) { if (q === undefined || q === null || q === '') return ''; const t = String(q); return /^[A-Za-z0-9_-]{1,15}$/.test(t) && !schluesselIn(t) ? t : 'ungueltig'; }
+// Entfernt den echten Schlüssel ausdrücklich aus jedem Text, der protokolliert oder gemeldet wird (unabhängig von seiner Länge).
+function schluesselIn(t) { return SCHLUESSEL.length >= 8 && SCHLUESSEL !== '__' + 'KEY__' && String(t).indexOf(SCHLUESSEL) >= 0; }
+function schwaerzen(t) { t = String(t); return SCHLUESSEL.length >= 8 && SCHLUESSEL !== '__' + 'KEY__' ? t.split(SCHLUESSEL).join('<Schlüssel>') : t; }
 function eindeutig(l) { return l.filter((x, i) => l.indexOf(x) === i); }
 function fehlStand() {
   let l = []; try { l = JSON.parse(CacheService.getScriptCache().get('fehl:zeiten') || '[]'); } catch (x) { l = []; }
@@ -172,7 +182,7 @@ function fehlStand() {
 }
 function fehlversuch(cmd, rechner) {
   try {
-    const c = CacheService.getScriptCache(), befehl = fehlBereinigen(cmd, 30) || '-', quelle = fehlBereinigen(rechner, 40);
+    const c = CacheService.getScriptCache(), befehl = fehlBefehl(cmd), quelle = fehlQuelle(rechner);
     const s = fehlStand(); s.liste.push([Date.now(), befehl, quelle]);
     const l = s.liste.slice(-400), n = l.length;
     c.put('fehl:zeiten', JSON.stringify(l), 21600);
@@ -338,7 +348,7 @@ function sammeln() { const lock = LockService.getScriptLock(), T0 = Date.now(); 
    laufMerken('sammeln', T0, true, { neu: Number(neu) || 0, zeitgrenze: zeitKnapp() }); } catch (x) { laufMerken('sammeln', T0, false, { fehler: kurz(x) }); fehlerMerken('Einsammeln', x); throw x; } finally { lock.releaseLock(); } }
 // ---------- Lebenszeichen und Systemzustand (ab v24, M-A05/M-A08) ----------
 // Jede Routine hinterlegt am Ende „lauf:<name>“ = Zeit, ok, Dauer (ms) und kurze Kennzahlen – nie Inhalte, nie Schlüssel.
-function kurz(x) { return String((x && x.message) || x).replace(/\s+/g, ' ').slice(0, 160); }
+function kurz(x) { return schwaerzen(String((x && x.message) || x)).replace(/\s+/g, ' ').slice(0, 160); }
 function laufMerken(name, t0, ok, info) {
   try { PropertiesService.getScriptProperties().setProperty('lauf:' + name, JSON.stringify(Object.assign({ zeit: new Date().toISOString(), ok: !!ok, dauer: Date.now() - t0 }, info || {}))); } catch (x) { }
 }
@@ -363,7 +373,7 @@ function systemzustand() {
     fehler24 = f ? f.getBlob().getDataAsString('UTF-8').split('\n').filter(z => z && z.slice(0, 19) >= grenze && z.indexOf(' | Zugriff | ') < 0).length : 0;
   } catch (x) { fehler24 = null; }
   const fv = fehlStand();
-  return { jetzt: new Date().toISOString(), version: VERSION, lauf: lauf, windows: windows, fehler24: fehler24, fehlversuche: { stunde: fv.n, erster: fv.erster, letzter: fv.letzter }, datevFreitag: P['datev:freitag'] === '1', manifest: P['manifest:letzt'] ? P['manifest:letzt'].split('|')[0] : null };
+  return { jetzt: new Date().toISOString(), version: VERSION, lauf: lauf, windows: windows, fehler24: fehler24, fehlversuche: { stunde: fv.n, erster: fv.erster, letzter: fv.letzter }, datevFreitag: P['datev:freitag'] === '1', manifest: P['manifest:letzt'] ? P['manifest:letzt'].split('|')[0] : null, manifestSha: P['manifest:letzt'] ? P['manifest:letzt'].split('|')[1] || null : null, fehlversucheHinweis: 'Zwischenspeicher – Erkennungshinweis, kein vollständiger Nachweis' };
 }
 function sammelnIntern(melden) {
   const liste = register(), bekannt = new Set(liste.map(x => x.msg));
@@ -692,7 +702,19 @@ function ddmm(d) { return d ? d.slice(8, 10) + '.' + d.slice(5, 7) + '.' + d.sli
 function taeglich() {
   taeglichKern();
   const T1 = Date.now();
-  try { const s = tagesSicherungVoll(); const p = s.schon ? null : sicherungenPruefen(7); laufMerken('sicherung', T1, !p || !p.abweichungen.length, Object.assign({}, s, p ? { geprueft: p.geprueft, abweichungen: p.abweichungen.length } : {})); if (p && p.abweichungen.length) fehlerMerken('Sicherung prüfen', p.abweichungen.join('; ')); }
+  // Korrektur Gegenprüfung: Aufräumen alter Tagessicherungen NUR, wenn die heutige Sicherung vollständig ist UND die Manifest-Prüfung
+  // ohne Abweichung durchlief und dabei die heutige als neueste bestätigt hat. Sonst bleibt alles stehen (Sicherung hat Vorrang).
+  // Ist heute schon gesichert, bleibt das Lebenszeichen der Sicherung unverändert (kein Überschreiben mit „ok“ ohne Prüfung).
+  try {
+    const s = tagesSicherungVoll();
+    if (!s.schon) {
+      const p = sicherungenPruefen(7), frei = p.ok && p.neuestes === s.ordner && p.neuestesGeprueft;
+      let entfernt = 0;
+      if (frei) { try { entfernt = tagSicherungenAufraeumen(ordner([SICHERUNGEN], false), heute()); } catch (y) { fehlerMerken('Sicherung aufräumen', y); } }
+      laufMerken('sicherung', T1, p.ok, Object.assign({}, s, { geprueft: p.geprueft, abweichungen: p.abweichungen.length, warnungen: p.warnungen.length ? p.warnungen.join('; ').slice(0, 160) : '', entfernt: entfernt, aufraeumen: frei ? 'ja' : 'ausgesetzt' }));
+      if (p.abweichungen.length) fehlerMerken('Sicherung prüfen', p.abweichungen.join('; '));
+    }
+  }
   catch (x) { laufMerken('sicherung', T1, false, { fehler: kurz(x) }); fehlerMerken('Tagessicherung', x); }
   const T2 = Date.now();
   try { laufMerken('aufraeumen', T2, true, { sperren: sperrenAufraeumen() }); } catch (x) { laufMerken('aufraeumen', T2, false, { fehler: kurz(x) }); fehlerMerken('Aufräumen', x); }
@@ -1000,86 +1022,153 @@ function freitagsRoutine() {
 // Einzeländerungen – nicht gegen jemanden mit vollem Zugriff auf das Google-Konto.
 function sha256(bytes) { return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes).map(b => ('0' + (b & 255).toString(16)).slice(-2)).join(''); }
 function einstellungenSicherung() { const P = PropertiesService.getScriptProperties().getProperties(), o = {}; Object.keys(P).sort().forEach(k => { if (!FLUECHTIG_RE.test(k)) o[k] = P[k]; }); return o; }
-function tagOrdner(basis) { const l = [], it = basis.getFolders(); while (it.hasNext()) { const f = it.next(), m = /^Tag (\d{4}-\d{2}-\d{2})$/.exec(f.getName()); if (m) l.push({ f: f, tag: m[1] }); } return l.sort((a, b) => a.tag.localeCompare(b.tag)); }
-function dateiIn(d, n) { const i = d.getFilesByName(n); return i.hasNext() ? i.next() : null; }
-// Schreibsperre der Sicherungsdateien (Drive-Dienst, Inhalt nur lesbar). Gelingt sie nicht, bleibt die Sicherung gültig; das Lebenszeichen sagt es.
+// Korrektur Gegenprüfung 19.12.: Ordner/Dateien im Drive-Papierkorb zählen nicht (DriveApp liefert sie sonst mit).
+function lebt(x) { try { return !(x.isTrashed && x.isTrashed()); } catch (y) { return true; } }
+function tagOrdner(basis) { const l = [], it = basis.getFolders(); while (it.hasNext()) { const f = it.next(), m = /^Tag (\d{4}-\d{2}-\d{2})$/.exec(f.getName()); if (m && lebt(f)) l.push({ f: f, tag: m[1] }); } return l.sort((a, b) => a.tag.localeCompare(b.tag)); }
+function dateiIn(d, n) { const i = d.getFilesByName(n); while (i.hasNext()) { const f = i.next(); if (lebt(f)) return f; } return null; }
+function jsonGueltig(t) { try { const x = JSON.parse(t); return !!x && typeof x === 'object'; } catch (y) { return false; } }
+// Notwendige Sicherungsdateien: fehlen sie oder sind sie kein gültiges JSON, ist die Sicherung UNVOLLSTÄNDIG (Fehler, kein „fertig“).
+// Optional: fehlende-belege.json (gibt es erst, wenn fehlende Belege erfasst wurden) – fehlt sie, steht das als „optional, fehlt“ im Manifest.
+const SICH_NOTWENDIG = [APPDATEI, 'register.json', 'einstellungen.json'];
+// Schreibsperre der Sicherungsdateien (Drive-Dienst, Inhalt nur lesbar). Gelingt sie nicht, bleibt die Sicherung gültig, die Ampel zeigt gelb.
 function schreibsperre(ids) { try { ids.forEach(id => Drive.Files.update({ contentRestrictions: [{ readOnly: true, reason: 'KUHTIQ Tagessicherung – nicht ändern' }] }, id)); return true; } catch (x) { return false; } }
+function zeitstempel() { return Utilities.formatDate(new Date(), 'Europe/Berlin', 'HHmmss'); }
+// Ablauf (unter Server-Sperre): Merker „manifest:tag“ UNTER der Sperre erneut prüfen → Aufbau in „Tag JJJJ-MM-TT (in Arbeit)“ →
+// notwendige Dateien prüfen → manifest.json (vollstaendig: true) → erst dann Umbenennen in „Tag JJJJ-MM-TT“ und Merker setzen.
+// Eine fertige Sicherung wird nie ersetzt. Unvollständige Läufe heißen „… (unvollständig HHMMSS)“, zählen nicht als Sicherung und
+// sind nie Grundlage für Kette oder Aufräumen.
 function tagesSicherungVoll() {
-  const P = PropertiesService.getScriptProperties(), h = heute();
-  if (P.getProperty('manifest:tag') === h) return { schon: true, ordner: TAG_PRAEFIX + h };
+  const P = PropertiesService.getScriptProperties(), h = heute(), name0 = TAG_PRAEFIX + h;
+  if (P.getProperty('manifest:tag') === h) return { schon: true, ordner: name0 };
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(120000)) throw new Error('Server beschäftigt – Tagessicherung beim nächsten 7-Uhr-Lauf');
   try {
+    if (P.getProperty('manifest:tag') === h) return { schon: true, ordner: name0 }; // paralleler Lauf war schneller
     REG_MERK = null; FEHL_MERK = null; // frisch lesen
-    const basis = ordner([SICHERUNGEN], true), name0 = TAG_PRAEFIX + h;
-    const alt = basis.getFoldersByName(name0); while (alt.hasNext()) alt.next().setTrashed(true); // abgebrochener Lauf von heute → neu
-    const d = basis.createFolder(name0), dateien = [], ids = [];
-    const ablegen = (n, text, quelle, v) => { const b = Utilities.newBlob(text, 'application/json', n), by = b.getBytes(); ids.push(d.createFile(b).getId()); dateien.push({ name: n, quelle: quelle, bytes: by.length, sha256: sha256(by), ver: v }); };
-    [[APPDATEI, [APPDATEI]], ['register.json', EIN.concat(['register.json'])], [FEHLEND, EIN.concat([FEHLEND])]].forEach(q => {
+    const basis = ordner([SICHERUNGEN], true);
+    // Fertige Sicherung von heute ohne Merker (Abbruch zwischen Umbenennen und Merker): übernehmen statt ersetzen.
+    const da = basis.getFoldersByName(name0);
+    while (da.hasNext()) {
+      const f = da.next(); if (!lebt(f)) continue;
+      const mf = dateiIn(f, 'manifest.json'); let m = null;
+      if (mf) { try { m = JSON.parse(mf.getBlob().getDataAsString('UTF-8')); } catch (y) { m = null; } }
+      if (m && m.vollstaendig === true && m.tag === h) { P.setProperty('manifest:letzt', name0 + '|' + sha256(mf.getBlob().getBytes())); P.setProperty('manifest:tag', h); return { schon: true, uebernommen: true, ordner: name0 }; }
+      f.setName(name0 + ' (unvollständig ' + zeitstempel() + ')'); // unbrauchbar unter dem Endnamen → beiseite, nicht löschen
+    }
+    const arbeit = name0 + ' (in Arbeit)', alt = basis.getFoldersByName(arbeit);
+    while (alt.hasNext()) { const x = alt.next(); if (lebt(x)) x.setTrashed(true); } // abgebrochener eigener Aufbau von heute (nie eine fertige Sicherung)
+    const d = basis.createFolder(arbeit), dateien = [], ids = [];
+    const ablegen = (n, text, quelle, v, notwendig) => { const b = Utilities.newBlob(text, 'application/json', n), by = b.getBytes(), e = { name: n, quelle: quelle, notwendig: notwendig, bytes: by.length, sha256: sha256(by), ver: v }; if (notwendig && !jsonGueltig(text)) e.ungueltig = true; ids.push(d.createFile(b).getId()); dateien.push(e); };
+    [[APPDATEI, [APPDATEI], true], ['register.json', EIN.concat(['register.json']), true], [FEHLEND, EIN.concat([FEHLEND]), false]].forEach(q => {
       const f = datei(q[1]);
-      if (!f) { dateien.push({ name: q[0], quelle: q[1].join('/'), fehlt: true }); return; }
-      ablegen(q[0], f.getBlob().getDataAsString('UTF-8'), q[1].join('/'), q[1].length === 1 ? ver(q[1]) : null);
+      if (!f) { dateien.push({ name: q[0], quelle: q[1].join('/'), notwendig: q[2], fehlt: true }); return; }
+      ablegen(q[0], f.getBlob().getDataAsString('UTF-8'), q[1].join('/'), q[1].length === 1 ? ver(q[1]) : null, q[2]);
     });
-    ablegen('einstellungen.json', JSON.stringify(einstellungenSicherung(), null, 1), 'Skript-Eigenschaften ohne Tagessperren', null);
+    ablegen('einstellungen.json', JSON.stringify(einstellungenSicherung(), null, 1), 'Skript-Eigenschaften ohne Tagessperren', null, true);
+    const mangel = dateien.filter(x => x.notwendig && (x.fehlt || x.ungueltig)).map(x => x.name + (x.fehlt ? ' fehlt' : ' ist kein gültiges JSON'));
+    if (mangel.length) {
+      d.setName(name0 + ' (unvollständig ' + zeitstempel() + ')');
+      throw new Error('Tagessicherung unvollständig – ' + mangel.join(', ') + ' (nicht als Sicherung gewertet, kein Aufräumen)');
+    }
     const belege = register().map(e2 => ({ id: e2.id, datei: e2.dateiname || '', status: e2.status || '', md5_aenderungserkennung: e2.md5 || null }));
     let nummern = [];
     try { const a = JSON.parse(datei([APPDATEI]).getBlob().getDataAsString('UTF-8')); nummern = (a.belege || []).filter(b => b && b.nummer).map(b => ({ nummer: String(b.nummer), art: String(b.art || ''), datum: String(b.datum || ''), status: String(b.status || ''), pdf_sha256: (b.ausgestellt && b.ausgestellt.pdf && b.ausgestellt.pdf.sha256) || null })).sort((x, y) => x.nummer.localeCompare(y.nummer)); } catch (x) { nummern = []; }
     const vor = P.getProperty('manifest:letzt'), teile = vor ? vor.split('|') : null;
-    const m = { schema: 1, erstellt: new Date().toISOString(), tag: h, server: VERSION, vorgaenger: teile ? { ordner: teile[0], sha256: teile[1] } : null, dateien: dateien, belegdateien: belege, nummern: nummern,
+    const m = { schema: 2, vollstaendig: true, erstellt: new Date().toISOString(), tag: h, server: VERSION, notwendig: SICH_NOTWENDIG, vorgaenger: teile ? { ordner: teile[0], sha256: teile[1] } : null, dateien: dateien, belegdateien: belege, nummern: nummern,
       hinweis: 'sha256 = Manipulationsnachweis der Sicherungsdateien; md5_aenderungserkennung = nur Änderungserkennung der Belegdateien in Drive. Verkettung über das SHA-256 des vorigen Manifests. Schützt nicht gegen jemanden mit vollem Zugriff auf das Google-Konto.' };
     const mb = Utilities.newBlob(JSON.stringify(m, null, 1), 'application/json', 'manifest.json'), msha = sha256(mb.getBytes());
     ids.push(d.createFile(mb).getId());
+    d.setName(name0); // erst jetzt fertig
     P.setProperty('manifest:letzt', name0 + '|' + msha); P.setProperty('manifest:tag', h);
     const gesperrt = schreibsperre(ids);
-    return { ordner: name0, dateien: dateien.filter(x => !x.fehlt).length, fehlen: dateien.filter(x => x.fehlt).map(x => x.name).join(', '), nummern: nummern.length, schreibsperre: gesperrt, entfernt: tagSicherungenAufraeumen(basis, h) };
+    return { ordner: name0, vollstaendig: true, dateien: dateien.filter(x => !x.fehlt).length, fehlen: dateien.filter(x => x.fehlt).map(x => x.name + ' (optional)').join(', '), nummern: nummern.length, schreibsperre: gesperrt };
   } finally { lock.releaseLock(); }
 }
-// Aufbewahrung (M-A07): die letzten 30 Tagessicherungen + die erste jedes Monats dauerhaft. Nur, wenn die heutige Sicherung fertig ist;
-// gelöscht wird in den Drive-Papierkorb (30 Tage wiederherstellbar). Die bisherigen Kopien „kuhtiq-daten JJJJ-MM-TT.json“ bleiben wie gehabt.
+// Aufbewahrung (M-A07): die letzten 30 Tagessicherungen + die erste jedes Monats dauerhaft. Wird NUR von taeglich() aufgerufen, nachdem
+// die heutige Sicherung vollständig angelegt UND fehlerfrei geprüft wurde. Gelöscht wird in den Drive-Papierkorb (30 Tage wiederherstellbar).
+// Jede planmäßig entfernte Sicherung wird in „manifest:entfernt“ vermerkt – so unterscheidet die Prüfung „aufgeräumt“ von „unerwartet verschwunden“.
 function tagSicherungenAufraeumen(basis, h) {
+  if (!basis) return 0;
   const tage = tagOrdner(basis).reverse();
   if (!tage.length || tage[0].tag !== h || !dateiIn(tage[0].f, 'manifest.json')) return 0;
   const erster = {}; tage.forEach(x => { const mo = x.tag.slice(0, 7); if (!erster[mo] || x.tag < erster[mo]) erster[mo] = x.tag; });
+  const P = PropertiesService.getScriptProperties(); let weg = []; try { weg = JSON.parse(P.getProperty('manifest:entfernt') || '[]'); } catch (y) { weg = []; }
   let n = 0;
-  tage.slice(TAG_BEHALTEN).forEach(x => { if (erster[x.tag.slice(0, 7)] === x.tag) return; try { x.f.setTrashed(true); n++; } catch (y) { fehlerMerken('Sicherung aufräumen', y, true); } });
+  tage.slice(TAG_BEHALTEN).forEach(x => { if (erster[x.tag.slice(0, 7)] === x.tag) return; try { x.f.setTrashed(true); weg.push(x.f.getName()); n++; } catch (y) { fehlerMerken('Sicherung aufräumen', y, true); } });
+  if (n) P.setProperty('manifest:entfernt', JSON.stringify(weg.slice(-400)));
   return n;
 }
-// Prüft die letzten Tagessicherungen: jede Datei gegen ihr SHA-256 im Manifest, jedes Manifest gegen den Verweis im Nachfolger,
-// das neueste gegen den Merker „manifest:letzt“. Abweichung = Datei verändert, fehlt oder Kette unterbrochen.
+// Prüft die letzten Tagessicherungen: jede Datei gegen ihr SHA-256 im Manifest, notwendige Dateien vorhanden und gültig, Manifest als
+// vollständig markiert, jedes Manifest gegen den Verweis im Nachfolger, das neueste gegen den Merker „manifest:letzt“, Schreibsperre der neuesten.
+// ok = mindestens eine Sicherung geprüft UND keine Abweichung. Ohne geprüfte Sicherung gibt es nie „ok“.
 function sicherungenPruefen(max) {
-  const basis = ordner([SICHERUNGEN], false), abw = [], hinweise = [];
-  if (!basis) return { geprueft: 0, abweichungen: [], hinweise: ['noch keine Tagessicherung'] };
-  const alle = tagOrdner(basis), tage = alle.slice(-Math.max(1, Math.min(60, max || 14))), shaVon = {};
+  const P = PropertiesService.getScriptProperties(), letzt = P.getProperty('manifest:letzt'), t = letzt ? letzt.split('|') : null;
+  const abw = [], hinweise = [], warnungen = [], aus = (g, ng) => ({ geprueft: g, ok: g > 0 && !abw.length, neuestes: t ? t[0] : null, neuestesGeprueft: !!ng, abweichungen: abw, hinweise: hinweise, warnungen: warnungen });
+  let weg = []; try { weg = JSON.parse(P.getProperty('manifest:entfernt') || '[]'); } catch (y) { weg = []; }
+  const basis = ordner([SICHERUNGEN], false), alle = basis ? tagOrdner(basis) : [];
+  if (!alle.length) {
+    if (t) abw.push(t[0] + ': neueste Tagessicherung fehlt (laut Merker vorhanden, im Ordner „' + SICHERUNGEN + '“ nicht gefunden)');
+    else hinweise.push('noch keine Tagessicherung');
+    return aus(0, false);
+  }
+  const tage = alle.slice(-Math.max(1, Math.min(60, max || 14))), shaVon = {};
+  let ohneOptional = 0;
   tage.forEach(x => {
-    const mf = dateiIn(x.f, 'manifest.json');
-    if (!mf) { abw.push(x.f.getName() + ': manifest.json fehlt'); return; }
-    const mby = mf.getBlob().getBytes(); shaVon[x.f.getName()] = sha256(mby);
-    let m; try { m = JSON.parse(mf.getBlob().getDataAsString('UTF-8')); } catch (y) { abw.push(x.f.getName() + ': manifest.json nicht lesbar'); return; }
-    (m.dateien || []).forEach(dd => {
-      if (dd.fehlt) return;
+    const n = x.f.getName(), mf = dateiIn(x.f, 'manifest.json');
+    if (!mf) { abw.push(n + ': manifest.json fehlt'); return; }
+    const mby = mf.getBlob().getBytes(); shaVon[n] = sha256(mby);
+    let m; try { m = JSON.parse(mf.getBlob().getDataAsString('UTF-8')); } catch (y) { abw.push(n + ': manifest.json nicht lesbar'); return; }
+    if (!m || typeof m !== 'object') { abw.push(n + ': manifest.json ungültig'); return; }
+    if (m.vollstaendig !== true) abw.push(n + ': nicht als vollständig markiert');
+    const liste = Array.isArray(m.dateien) ? m.dateien : [];
+    SICH_NOTWENDIG.forEach(nn => { const dd = liste.find(z => z && z.name === nn); if (!dd || dd.fehlt || !dd.sha256) abw.push(n + ': notwendige Datei ' + nn + ' fehlt'); });
+    liste.forEach(dd => {
+      if (!dd || !dd.name) return;
+      if (dd.fehlt) { if (SICH_NOTWENDIG.indexOf(dd.name) < 0) ohneOptional++; return; }
       const f = dateiIn(x.f, dd.name);
-      if (!f) abw.push(x.f.getName() + ': ' + dd.name + ' fehlt');
-      else if (sha256(f.getBlob().getBytes()) !== dd.sha256) abw.push(x.f.getName() + ': ' + dd.name + ' verändert');
+      if (!f) { abw.push(n + ': ' + dd.name + ' fehlt'); return; }
+      const by = f.getBlob().getBytes();
+      if (sha256(by) !== dd.sha256) abw.push(n + ': ' + dd.name + ' verändert');
+      else if (SICH_NOTWENDIG.indexOf(dd.name) >= 0 && !jsonGueltig(f.getBlob().getDataAsString('UTF-8'))) abw.push(n + ': ' + dd.name + ' ist kein gültiges JSON');
     });
     x.m = m;
   });
+  if (ohneOptional) hinweise.push('optionale Datei fehlende-belege.json in ' + ohneOptional + ' Sicherung(en) nicht vorhanden (kein Fehler)');
   tage.forEach(x => {
     if (!x.m || !x.m.vorgaenger) return;
-    const v = x.m.vorgaenger;
-    if (shaVon[v.ordner] === undefined) { if (!alle.some(y => y.f.getName() === v.ordner)) hinweise.push(x.f.getName() + ': Vorgänger ' + v.ordner + ' aufgeräumt oder nicht vorhanden'); else if (tage.indexOf(x) > 0) abw.push(x.f.getName() + ': Vorgänger ' + v.ordner + ' ohne Manifest'); return; }
-    if (shaVon[v.ordner] !== v.sha256) abw.push(x.f.getName() + ': Kette unterbrochen (Manifest ' + v.ordner + ' verändert)');
+    const v = x.m.vorgaenger, n = x.f.getName();
+    if (shaVon[v.ordner] !== undefined) { if (shaVon[v.ordner] !== v.sha256) abw.push(n + ': Kette unterbrochen (Manifest ' + v.ordner + ' verändert)'); return; }
+    if (tage.some(y => y.f.getName() === v.ordner)) return; // im Prüfbereich, Manifest fehlt → oben schon gemeldet
+    if (alle.some(y => y.f.getName() === v.ordner)) return; // vorhanden, liegt nur außerhalb des Prüfbereichs
+    if (weg.indexOf(v.ordner) >= 0) hinweise.push(n + ': Vorgänger ' + v.ordner + ' planmäßig aufgeräumt');
+    else abw.push(n + ': Vorgänger ' + v.ordner + ' fehlt unerwartet (nicht planmäßig aufgeräumt)');
   });
-  const letzt = PropertiesService.getScriptProperties().getProperty('manifest:letzt');
-  if (letzt && tage.length) { const t = letzt.split('|'); if (shaVon[t[0]] !== undefined && shaVon[t[0]] !== t[1]) abw.push(t[0] + ': neuestes Manifest verändert'); }
-  return { geprueft: tage.length, abweichungen: abw, hinweise: hinweise };
+  let ng = false;
+  if (t) {
+    const neu = alle.find(y => y.f.getName() === t[0]);
+    if (!neu) abw.push(t[0] + ': neueste Tagessicherung fehlt (Manifest laut Merker vorhanden)');
+    else {
+      let s = shaVon[t[0]]; if (s === undefined) { const mf = dateiIn(neu.f, 'manifest.json'); s = mf ? sha256(mf.getBlob().getBytes()) : null; if (!mf) abw.push(t[0] + ': manifest.json fehlt'); }
+      if (s && s !== t[1]) abw.push(t[0] + ': neuestes Manifest verändert');
+      else if (s) ng = tage.indexOf(neu) >= 0;
+      if (alle[alle.length - 1] !== neu) abw.push(alle[alle.length - 1].f.getName() + ': Sicherung neuer als der Merker (' + t[0] + ') – nicht vom Server angelegt');
+      // Schreibsperre der neuesten Sicherung (fehlt sie → Warnung, Ampel mindestens gelb)
+      let ohne = 0, unklar = false; const it = neu.f.getFiles();
+      while (it.hasNext()) { const f = it.next(); if (!lebt(f)) continue; try { const g = Drive.Files.get(f.getId(), { fields: 'contentRestrictions' }), cr = (g && g.contentRestrictions) || []; if (!cr.some(c => c && c.readOnly)) ohne++; } catch (y) { unklar = true; } }
+      if (unklar) warnungen.push(t[0] + ': Schreibsperre nicht prüfbar');
+      else if (ohne) warnungen.push(t[0] + ': ' + ohne + ' Datei(en) ohne Schreibsperre');
+    }
+  } else hinweise.push('kein Merker der neuesten Sicherung (erste Sicherung steht noch aus)');
+  return aus(tage.filter(x => x.m).length, ng);
 }
-// Neueste Tagessicherung für die OneDrive-Kopie der Windows-Automatik (nur Lesen).
+// Neueste FERTIGE Tagessicherung (laut Merker „manifest:letzt“) für die OneDrive-Kopie der Windows-Automatik (nur Lesen), mit Referenz-SHA-256 des Manifests.
 function sicherungHolen() {
   const basis = ordner([SICHERUNGEN], false); if (!basis) return { keine: true };
-  const tage = tagOrdner(basis); if (!tage.length) return { keine: true };
-  const x = tage[tage.length - 1], dateien = [], it = x.f.getFiles();
-  while (it.hasNext()) { const f = it.next(); dateien.push({ name: f.getName(), b64: Utilities.base64Encode(f.getBlob().getBytes()) }); }
-  return { ordner: x.f.getName(), dateien: dateien };
+  const letzt = PropertiesService.getScriptProperties().getProperty('manifest:letzt'); if (!letzt) return { keine: true };
+  const t = letzt.split('|'), x = tagOrdner(basis).find(y => y.f.getName() === t[0]); if (!x) return { keine: true, fehlt: t[0] };
+  const dateien = [], it = x.f.getFiles();
+  while (it.hasNext()) { const f = it.next(); if (lebt(f)) dateien.push({ name: f.getName(), b64: Utilities.base64Encode(f.getBlob().getBytes()) }); }
+  return { ordner: x.f.getName(), manifestSha: t[1], dateien: dateien };
 }
 
 // ---------- Aufräumen (ab v24, M-A07) ----------
